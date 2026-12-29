@@ -27,9 +27,11 @@ typedef struct {
     ZpView                 view;
     void                  *page;
     uint32_t               output_epoch;
+    uint32_t               pending_focus;
     uint8_t                attached;
     uint8_t                ctrl_ready;
-    uint8_t                reserved[2];
+    uint8_t                has_pending_focus;
+    uint8_t                reserved[1];
     _Alignas(16) uint8_t   lvgl_pool[LV_MEM_SIZE];
 } z8ui_overlay_host_t;
 
@@ -48,6 +50,13 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
  * Automatically detaches (returning FX_EMPTY) if safe_bypass activates
  * or if the active view transitions to a non-config UI. */
 FxResult z8ui_host_sync(z8ui_overlay_host_t *host);
+
+/* Update active view, language, and focused row from native Page 0x5D5 host,
+ * sync ExtSnapshot, and present an updated LVGL frame. */
+FxResult z8ui_host_sync_state(z8ui_overlay_host_t *host,
+                              uint32_t view_id,
+                              uint32_t lang,
+                              uint32_t focus_row);
 
 /* Route a ZpEvent through LVGL input handling and re-present if needed.
  * Returns FX_OK normally, FX_EMPTY if exited/bypassed/non-config, or error. */
@@ -85,6 +94,10 @@ typedef struct {
                           void (*read_snapshot)(void *user_data, ExtSnapshot *out),
                           void *user_data);
     FxResult (*host_sync)(z8ui_overlay_host_t *host);
+    FxResult (*host_sync_state)(z8ui_overlay_host_t *host,
+                                uint32_t view_id,
+                                uint32_t lang,
+                                uint32_t focus_row);
     FxResult (*host_input)(z8ui_overlay_host_t *host, ZpEvent ev);
     FxResult (*host_input_page)(z8ui_overlay_host_t *host, const z8ui_page_input_t *in);
     FxResult (*host_close)(z8ui_overlay_host_t *host);

@@ -330,18 +330,25 @@ int main(void)
     assert(tbl->host_input_page(host, &help_ev) == FX_OK);
     assert(host->controller.view.help_visible == 0u);
 
-    /* 4. Close LCD session cleanly (releases all LCD VG handles), then retarget to EVF (800x600). */
+    /* 4. Close LCD session cleanly, then test auto-dimension calibration (surface 800x600 vs requested 720x480) + host_sync_state. */
     assert(tbl->host_close(host) == FX_OK);
     assert(g_mock_vg.live_paths == 0u && g_mock_vg.live_paints == 0u && g_mock_vg.live_images == 0u);
     setup_fake_page(800u, 600u);
-    ZpOutput evf = {
-        .epoch = 2u, .target = ZP_EVF, .width = 800u, .height = 600u,
-        .viewport = { 0, 0, 800, 600 },
+    ZpOutput evf_guess = {
+        .epoch = 2u, .target = ZP_EVF, .width = 720u, .height = 480u,
+        .viewport = { 0, 0, 720, 480 },
     };
     g_now_ms += 50u;
-    assert(tbl->host_open(host, &g_page, &evf, VIEW_AF_OPT, 0u, read_cam_snapshot, &g_cam) == FX_OK);
+    assert(tbl->host_open(host, &g_page, &evf_guess, VIEW_AF_OPT, 0u, read_cam_snapshot, &g_cam) == FX_OK);
     assert(host->backend.ui.width == 800 && host->backend.ui.height == 600);
-    assert(g_surface.draw_calls >= 1u);
+    assert(tbl->host_sync_state(host, VIEW_LUT, 0u, 2u) == FX_OK);
+    assert(host->controller.current_page == VIEW_LUT);
+    assert(host->controller.view.focus_idx == 2u);
+    assert(g_surface.draw_calls >= 2u);
+    ZpOutput evf = {
+        .epoch = 5u, .target = ZP_EVF, .width = 800u, .height = 600u,
+        .viewport = { 0, 0, 800, 600 },
+    };
 
     /* 5. Opening non-config VIEW_FACE_LIST must refuse and leave active config host intact. */
     assert(tbl->host_open(host, &g_page, &evf, VIEW_FACE_LIST, 0u, read_cam_snapshot, &g_cam) == FX_EMPTY);

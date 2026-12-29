@@ -43,6 +43,13 @@ static FxResult host_on_update(void *user_data, z8ui_context_t *ui,
             return FX_IO;
         }
         host->ctrl_ready = 1u;
+        if (host->has_pending_focus) {
+            uint8_t idx = (uint8_t)host->pending_focus;
+            if (host->controller.view.row_count > 0u && idx >= host->controller.view.row_count) {
+                idx = (uint8_t)(host->controller.view.row_count - 1u);
+            }
+            z8ui_page_view_set_focus(&host->controller.view, idx);
+        }
         return FX_OK;
     }
     int rc = z8ui_menu_controller_sync(&host->controller);
@@ -50,6 +57,13 @@ static FxResult host_on_update(void *user_data, z8ui_context_t *ui,
         /* Release cached VG handles inside the upcoming paint() pass before detaching. */
         host->backend.release_vg_pending = 1u;
         return FX_OK;
+    }
+    if (rc == 0 && host->has_pending_focus) {
+        uint8_t idx = (uint8_t)host->pending_focus;
+        if (host->controller.view.row_count > 0u && idx >= host->controller.view.row_count) {
+            idx = (uint8_t)(host->controller.view.row_count - 1u);
+        }
+        z8ui_page_view_set_focus(&host->controller.view, idx);
     }
     return (rc == 0) ? FX_OK : FX_IO;
 }
@@ -161,11 +175,78 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
 
     rc = zp_native_present(&host->native, host->page, &host->session,
                            &host->view, zp_clock_ms());
+    /* Auto-calibrate once if Nikon gui_target_dimensions() reported a different surface size. */
+    if (rc == FX_STALE &&
+        host->native.display.width > 0u && host->native.display.height > 0u &&
+        (host->native.display.width != out_cfg.width ||
+         host->native.display.height != out_cfg.height)) {
+        uint16_t dw = (uint16_t)host->native.display.width;
+        uint16_t dh = (uint16_t)host->native.display.height;
+        (void)host_detach_internal(host);
+        out_cfg.epoch += 1u;
+        out_cfg.width = dw;
+        out_cfg.height = dh;
+        out_cfg.viewport.x = 0;
+        out_cfg.viewport.y = 0;
+        out_cfg.viewport.w = (int16_t)dw;
+        out_cfg.viewport.h = (int16_t)dh;
+        host->output_epoch = out_cfg.epoch;
+        host->view.width = dw;
+        host->view.height = dh;
+        host->page = page;
+        if (z8ui_init(&host->backend.ui, host->lvgl_pool, sizeof(host->lvgl_pool),
+                      dw, dh, zp_clock_ms) != 0) {
+            return FX_IO;
+        }
+        host->controller.current_page = initial_view;
+        host->controller.lang = lang;
+        host->controller.read_snapshot = read_snapshot;
+        host->controller.user_data = user_data;
+        host->backend.on_update = host_on_update;
+        host->backend.user_data = host;
+        rc = zp_native_retarget(&host->native, &host->session, NULL, &out_cfg);
+        if (rc != FX_OK) {
+            z8ui_deinit(&host->backend.ui);
+            return rc;
+        }
+        if (!zp_open(&host->session, &k_z8ui_host_plugin, &host->view)) {
+            z8ui_deinit(&host->backend.ui);
+            return FX_STATE;
+        }
+        rc = zp_native_set_backend(&host->native, &z8ui_zp_backend, &host->backend);
+        if (rc != FX_OK) {
+            zp_close(&host->session);
+            z8ui_deinit(&host->backend.ui);
+            return rc;
+        }
+        host->attached = 1u;
+        rc = zp_native_present(&host->native, host->page, &host->session,
+                               &host->view, zp_clock_ms());
+    }
     if (rc != FX_OK) {
         (void)host_detach_internal(host);
         return rc;
     }
     return FX_OK;
+}
+
+FxResult z8ui_host_sync_state(z8ui_overlay_host_t *host,
+                              uint32_t view_id,
+                              uint32_t lang,
+                              uint32_t focus_row)
+{
+    if (!host || !host->attached) {
+        return FX_STATE;
+    }
+    if (!z8ui_view_is_config(view_id)) {
+        host->controller.non_config_requested = 1u;
+        return z8ui_host_sync(host);
+    }
+    host->controller.current_page = view_id;
+    host->controller.lang = lang;
+    host->pending_focus = focus_row;
+    host->has_pending_focus = 1u;
+    return z8ui_host_sync(host);
 }
 
 FxResult z8ui_host_sync(z8ui_overlay_host_t *host)
@@ -243,6 +324,7 @@ const z8ui_entry_table_t z8ui_entry_table = {
 
     .host_open        = z8ui_host_open,
     .host_sync        = z8ui_host_sync,
+    .host_sync_state  = z8ui_host_sync_state,
     .host_input       = z8ui_host_input,
     .host_input_page  = z8ui_host_input_page,
     .host_close       = z8ui_host_close,
