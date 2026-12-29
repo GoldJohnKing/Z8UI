@@ -1,0 +1,9 @@
+build/
+out/
+*.o
+*.a
+*.elf
+*.bin
+*.d
+__pycache__/
+.DS_Store

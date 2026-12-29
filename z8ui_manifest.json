@@ -1,0 +1,12 @@
+{
+  "schema": "z8ui.checkout/v1",
+  "lvgl_version": "9.6.1",
+  "lvgl_tag": "v9.6.1",
+  "lvgl_commit": "a57f5f6880774798fed780267f0c7f7ed28e4973",
+  "directories": [
+    "lvgl",
+    "port",
+    "draw_openvg",
+    "tests"
+  ]
+}
