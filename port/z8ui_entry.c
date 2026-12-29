@@ -1,0 +1,267 @@
+/**
+ * @file z8ui_entry.c
+ * Fixed-address entry table and overlay host orchestrator for Z8UI.
+ */
+#include "z8ui_entry.h"
+
+static void z8ui_entry_zero(void *dst, size_t n)
+{
+    uint8_t *p = (uint8_t *)dst;
+    for (size_t i = 0; i < n; ++i) p[i] = 0u;
+}
+
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+
+static int z8ui_host_plugin_accept(const ZpView *v) { (void)v; return 1; }
+static int z8ui_host_plugin_compose(const ZpView *v, ZpFrame *f, uint16_t progress)
+{
+    (void)v; (void)f; (void)progress;
+    return 0; /* Direct-paint backend owns rendering; scene compose is unused. */
+}
+
+static const ZpPlugin k_z8ui_host_plugin = {
+    .abi     = ZP_ABI,
+    .accept  = z8ui_host_plugin_accept,
+    .compose = z8ui_host_plugin_compose,
+};
+
+static FxResult host_on_update(void *user_data, z8ui_context_t *ui,
+                               const ZpView *view, uint32_t now_ms)
+{
+    z8ui_overlay_host_t *host = (z8ui_overlay_host_t *)user_data;
+    (void)view;
+    (void)now_ms;
+    if (!host) {
+        return FX_ARGUMENT;
+    }
+    if (!host->ctrl_ready) {
+        if (z8ui_menu_controller_init(&host->controller, ui,
+                                      host->controller.current_page,
+                                      host->controller.lang,
+                                      host->controller.read_snapshot,
+                                      host->controller.user_data) != 0) {
+            return FX_IO;
+        }
+        host->ctrl_ready = 1u;
+        return FX_OK;
+    }
+    int rc = z8ui_menu_controller_sync(&host->controller);
+    if (rc == 1 || rc == -2) {
+        /* Release cached VG handles inside the upcoming paint() pass before detaching. */
+        host->backend.release_vg_pending = 1u;
+        return FX_OK;
+    }
+    return (rc == 0) ? FX_OK : FX_IO;
+}
+
+static FxResult host_detach_internal(z8ui_overlay_host_t *host)
+{
+    if (!host->attached) {
+        return FX_OK;
+    }
+    /* Release cached OpenVG handles inside a valid paint() callback (under GUI+VG locks)
+     * before detaching. If a frame is currently in flight, propagate FX_BUSY immediately. */
+    if (host->native.display.attached && host->page) {
+        host->backend.release_vg_pending = 1u;
+        FxResult prc = zp_native_present(&host->native, host->page, &host->session,
+                                         &host->view, zp_clock_ms());
+        host->backend.release_vg_pending = 0u;
+        if (prc == FX_BUSY) {
+            return FX_BUSY;
+        }
+    }
+    FxResult rc = zp_native_release(&host->native);
+    if (rc != FX_OK) {
+        return rc; /* Caller retains host storage on FX_BUSY and retries. */
+    }
+    zp_close(&host->session);
+    if (host->ctrl_ready) {
+        z8ui_menu_controller_deinit(&host->controller);
+        host->ctrl_ready = 0u;
+    }
+    z8ui_deinit(&host->backend.ui);
+    host->attached = 0u;
+    host->page = NULL;
+    return FX_OK;
+}
+
+FxResult z8ui_host_open(z8ui_overlay_host_t *host,
+                        void *page,
+                        const ZpOutput *output,
+                        uint32_t initial_view,
+                        uint32_t lang,
+                        void (*read_snapshot)(void *user_data, ExtSnapshot *out),
+                        void *user_data)
+{
+    if (!host || !page || !output || !read_snapshot) {
+        return FX_ARGUMENT;
+    }
+    if (!z8ui_view_is_config(initial_view)) {
+        return FX_EMPTY;
+    }
+    ExtSnapshot snap;
+    z8ui_entry_zero(&snap, sizeof(snap));
+    read_snapshot(user_data, &snap);
+    if (snap.safe_bypass) {
+        return FX_EMPTY;
+    }
+
+    if (host->attached) {
+        FxResult drc = host_detach_internal(host);
+        if (drc != FX_OK) {
+            return drc;
+        }
+    }
+
+    uint32_t prev_epoch = host->output_epoch;
+    z8ui_entry_zero(host, sizeof(*host));
+
+    ZpOutput out_cfg = *output;
+    if (out_cfg.epoch == 0u || (prev_epoch != 0u && (int32_t)(out_cfg.epoch - prev_epoch) <= 0)) {
+        out_cfg.epoch = prev_epoch + 1u;
+    }
+    host->output_epoch = out_cfg.epoch;
+    host->page = page;
+
+    host->view.generation = 1u;
+    host->view.page = 0x05D5u; /* Nikon Extensions menu page ID; constant while session is open */
+    host->view.width = out_cfg.width;
+    host->view.height = out_cfg.height;
+    host->view.language = (uint8_t)lang;
+
+    if (z8ui_init(&host->backend.ui, host->lvgl_pool, sizeof(host->lvgl_pool),
+                  out_cfg.width, out_cfg.height, zp_clock_ms) != 0) {
+        return FX_IO;
+    }
+
+    host->controller.current_page = initial_view;
+    host->controller.lang = lang;
+    host->controller.read_snapshot = read_snapshot;
+    host->controller.user_data = user_data;
+
+    host->backend.on_update = host_on_update;
+    host->backend.user_data = host;
+
+    FxResult rc = zp_native_retarget(&host->native, &host->session, NULL, &out_cfg);
+    if (rc != FX_OK) {
+        z8ui_deinit(&host->backend.ui);
+        return rc;
+    }
+    if (!zp_open(&host->session, &k_z8ui_host_plugin, &host->view)) {
+        z8ui_deinit(&host->backend.ui);
+        return FX_STATE;
+    }
+    rc = zp_native_set_backend(&host->native, &z8ui_zp_backend, &host->backend);
+    if (rc != FX_OK) {
+        zp_close(&host->session);
+        z8ui_deinit(&host->backend.ui);
+        return rc;
+    }
+    host->attached = 1u;
+
+    rc = zp_native_present(&host->native, host->page, &host->session,
+                           &host->view, zp_clock_ms());
+    if (rc != FX_OK) {
+        (void)host_detach_internal(host);
+        return rc;
+    }
+    return FX_OK;
+}
+
+FxResult z8ui_host_sync(z8ui_overlay_host_t *host)
+{
+    if (!host || !host->attached) {
+        return FX_STATE;
+    }
+    if (!z8ui_view_is_config(host->controller.current_page)) {
+        FxResult drc = host_detach_internal(host);
+        return (drc == FX_OK) ? FX_EMPTY : drc;
+    }
+    z8ui_backend_request_repaint(&host->backend, &host->native);
+    FxResult rc = zp_native_present(&host->native, host->page, &host->session,
+                                    &host->view, zp_clock_ms());
+    if (rc == FX_EMPTY || host->controller.bypass_active ||
+        host->controller.non_config_requested ||
+        !z8ui_view_is_config(host->controller.current_page)) {
+        FxResult drc = host_detach_internal(host);
+        return (drc == FX_OK) ? FX_EMPTY : drc;
+    }
+    return rc;
+}
+
+FxResult z8ui_host_input_page(z8ui_overlay_host_t *host, const z8ui_page_input_t *in)
+{
+    if (!host || !host->attached || !host->ctrl_ready || !in) {
+        return FX_STATE;
+    }
+    if (in->kind == Z8UI_INPUT_NONE) {
+        return FX_OK;
+    }
+    int irc = z8ui_menu_controller_input(&host->controller, in);
+    if (irc != 0 || host->controller.exited || host->controller.bypass_active ||
+        host->controller.non_config_requested ||
+        !z8ui_view_is_config(host->controller.current_page)) {
+        FxResult drc = host_detach_internal(host);
+        return (drc == FX_OK) ? FX_EMPTY : drc;
+    }
+    z8ui_backend_request_repaint(&host->backend, &host->native);
+    return zp_native_present(&host->native, host->page, &host->session,
+                             &host->view, zp_clock_ms());
+}
+
+FxResult z8ui_host_input(z8ui_overlay_host_t *host, ZpEvent ev)
+{
+    z8ui_page_input_t in = z8ui_input_from_zp_event(ev);
+    return z8ui_host_input_page(host, &in);
+}
+
+FxResult z8ui_host_close(z8ui_overlay_host_t *host)
+{
+    if (!host) {
+        return FX_ARGUMENT;
+    }
+    return host_detach_internal(host);
+}
+
+#if defined(__ELF__)
+__attribute__((section(".z8ui.entry"), used))
+#endif
+const z8ui_entry_table_t z8ui_entry_table = {
+    .magic            = Z8UI_ENTRY_MAGIC,
+    .version          = Z8UI_ENTRY_VERSION,
+    .struct_size      = (uint32_t)sizeof(z8ui_entry_table_t),
+    .host_bytes       = (uint32_t)sizeof(z8ui_overlay_host_t),
+    .context_bytes    = (uint32_t)sizeof(z8ui_context_t),
+    .backend_bytes    = (uint32_t)sizeof(z8ui_backend_ctx_t),
+    .controller_bytes = (uint32_t)sizeof(z8ui_menu_controller_t),
+    .zp_native_bytes  = (uint32_t)sizeof(ZpNative),
+    .zp_session_bytes = (uint32_t)sizeof(ZpSession),
+    .reserved0        = 0u,
+
+    .zp_backend       = &z8ui_zp_backend,
+    .view_is_config   = z8ui_view_is_config,
+
+    .host_open        = z8ui_host_open,
+    .host_sync        = z8ui_host_sync,
+    .host_input       = z8ui_host_input,
+    .host_input_page  = z8ui_host_input_page,
+    .host_close       = z8ui_host_close,
+
+    .ctrl_init        = z8ui_menu_controller_init,
+    .ctrl_sync        = z8ui_menu_controller_sync,
+    .ctrl_input       = z8ui_menu_controller_input,
+    .ctrl_deinit      = z8ui_menu_controller_deinit,
+    .input_from_zp    = z8ui_input_from_zp_event,
+    .request_repaint  = z8ui_backend_request_repaint,
+
+    .zp_open              = zp_open,
+    .zp_close             = zp_close,
+    .zp_native_retarget   = zp_native_retarget,
+    .zp_native_set_backend = zp_native_set_backend,
+    .zp_native_present    = zp_native_present,
+    .zp_native_release    = zp_native_release,
+    .zp_native_request    = zp_native_request,
+    .zp_native_wait       = zp_native_wait,
+};
+
+#endif /* Z8_UI_DIRECT_PAINT */

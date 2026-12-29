@@ -147,6 +147,25 @@ if [[ -d "$UI_SDK_DIR" && -d "$Z8_EXT/core/ui" && -d "$Z8_EXT/core/display/inclu
     "${Z8_PAGE_SRCS[@]}" \
     "${HOST_OBJS[@]}" -lm -o "$work/test_z8ui_all_config_pages"
   "$work/test_z8ui_all_config_pages"
+  echo "=== [3c/4] Running test_z8ui_local_integration (entry table + overlay host + native_display) ==="
+  "$HOST_CC" "${HOST_CFLAGS[@]}" -DZ8_UI_DIRECT_PAINT=1 -DV71R7_HOST_TEST -DZ8_MENU_SIM \
+    -I"$ROOT/tests" "${Z8_EXT_INCS[@]}" \
+    "$ROOT/port/z8ui_backend.c" \
+    "$ROOT/port/z8ui_entry.c" \
+    "$ROOT/adapter/z8ui_z8ext_bridge.c" \
+    "$ROOT/tests/test_z8ui_local_integration.c" \
+    "$UI_RT_DIR/z8_present.c" \
+    "$UI_RT_DIR/z8_output.c" \
+    "$UI_RT_DIR/z8_refresh.c" \
+    "$Z8_EXT/core/ui/z8_present_scene.c" \
+    "$Z8_EXT/core/ui/z8_present_native.c" \
+    "$Z8_EXT/core/display/memory.c" \
+    "$Z8_EXT/core/display/scene.c" \
+    "$Z8_EXT/core/display/fx_glyph_export.c" \
+    "$Z8_EXT/core/display/native_display.c" \
+    "${Z8_PAGE_SRCS[@]}" \
+    "${HOST_OBJS[@]}" -lm -o "$work/test_z8ui_local_integration"
+  "$work/test_z8ui_local_integration"
 else
   echo "=== [2/4 & 3/4] Skipping z8-extended host tests (Z8_EXTENDED_DIR/ui not found: $Z8_EXT) ==="
 fi
@@ -188,6 +207,10 @@ if command -v "$FW_CC" >/dev/null 2>&1; then
       -c "$ROOT/adapter/z8ui_z8ext_bridge.c" -o "$work/fw_objs/z8ui_z8ext_bridge.o" &
     FW_PIDS+=($!)
     FW_OBJS+=("$work/fw_objs/z8ui_z8ext_bridge.o")
+    "$FW_CC" "${FW_CFLAGS[@]}" -DZ8_UI_DIRECT_PAINT=1 "${Z8_EXT_INCS[@]}" \
+      -c "$ROOT/port/z8ui_entry.c" -o "$work/fw_objs/z8ui_entry.o" &
+    FW_PIDS+=($!)
+    FW_OBJS+=("$work/fw_objs/z8ui_entry.o")
   fi
   for pid in "${FW_PIDS[@]}"; do
     wait "$pid"
@@ -223,8 +246,17 @@ memcpy                   = 0x401a0200;
 memmove                  = 0x401a0204;
 memset                   = 0x401a0208;
 memcmp                   = 0x401a020c;
+zp_open                   = 0x401b0160;
+zp_close                  = 0x401b0164;
+zp_native_retarget        = 0x401b0168;
+zp_native_set_backend     = 0x401b016c;
+zp_native_present         = 0x401b0170;
+zp_native_release         = 0x401b0174;
+zp_native_wait            = 0x401b0178;
+zp_clock_ms               = 0x401b017c;
 SECTIONS {
-  . = 0x40C00000;
+  . = 0x40A80000;
+  .entry : { KEEP(*(.z8ui.entry)) }
   .text : { *(.text*) }
   .rodata : { *(.rodata*) }
   .data : { *(.data*) }
@@ -234,6 +266,7 @@ SECTIONS {
 }
 LD
   KEEP_SYMS=(
+    --undefined=z8ui_entry_table
     --undefined=z8ui_init
     --undefined=z8ui_resize
     --undefined=z8ui_update

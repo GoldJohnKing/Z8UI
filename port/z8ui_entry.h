@@ -1,0 +1,119 @@
+/**
+ * @file z8ui_entry.h
+ * Fixed-address read-only entry table and overlay host for Z8UI ROM bank integration.
+ *
+ * Placed in section ".z8ui.entry" at the start of the Z8UI ROM bank (currently
+ * temporary local bank 0x40A80000..0x40AC0000) so Stage 1 firmware code can
+ * discover and validate Z8UI without circular linker dependencies.
+ */
+#ifndef Z8UI_ENTRY_H
+#define Z8UI_ENTRY_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+#include "z8ui_backend.h"
+#include "z8ui_z8ext_bridge.h"
+
+#define Z8UI_ENTRY_MAGIC   0x4955385Au /* "Z8UI" in little-endian */
+#define Z8UI_ENTRY_VERSION 1u
+
+typedef struct {
+    ZpNative               native;
+    ZpSession              session;
+    z8ui_backend_ctx_t     backend;
+    z8ui_menu_controller_t controller;
+    ZpView                 view;
+    void                  *page;
+    uint32_t               output_epoch;
+    uint8_t                attached;
+    uint8_t                ctrl_ready;
+    uint8_t                reserved[2];
+    _Alignas(16) uint8_t   lvgl_pool[LV_MEM_SIZE];
+} z8ui_overlay_host_t;
+
+/* Open or retarget a Z8UI overlay host on a native Nikon menu page.
+ * Returns FX_OK on success, FX_EMPTY if safe_bypass or non-config view,
+ * or an FxResult error code on failure. */
+FxResult z8ui_host_open(z8ui_overlay_host_t *host,
+                        void *page,
+                        const ZpOutput *output,
+                        uint32_t initial_view,
+                        uint32_t lang,
+                        void (*read_snapshot)(void *user_data, ExtSnapshot *out),
+                        void *user_data);
+
+/* Synchronize ExtSnapshot and present an updated LVGL frame.
+ * Automatically detaches (returning FX_EMPTY) if safe_bypass activates
+ * or if the active view transitions to a non-config UI. */
+FxResult z8ui_host_sync(z8ui_overlay_host_t *host);
+
+/* Route a ZpEvent through LVGL input handling and re-present if needed.
+ * Returns FX_OK normally, FX_EMPTY if exited/bypassed/non-config, or error. */
+FxResult z8ui_host_input(z8ui_overlay_host_t *host, ZpEvent ev);
+
+/* Route a portable z8ui_page_input_t (including Z8UI_INPUT_HELP) directly. */
+FxResult z8ui_host_input_page(z8ui_overlay_host_t *host, const z8ui_page_input_t *in);
+
+/* Detach and release all LVGL / ZpNative resources.
+ * Returns FX_BUSY if a paint callback is currently in flight; caller must
+ * retain host storage and retry later. */
+FxResult z8ui_host_close(z8ui_overlay_host_t *host);
+
+/* Pure read-only entry table placed at offset 0 of the Z8UI ROM bank. */
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t struct_size;
+    uint32_t host_bytes;
+    uint32_t context_bytes;
+    uint32_t backend_bytes;
+    uint32_t controller_bytes;
+    uint32_t zp_native_bytes;
+    uint32_t zp_session_bytes;
+    uint32_t reserved0;
+
+    const ZpBackend *zp_backend;
+    int (*view_is_config)(uint32_t view_id);
+
+    FxResult (*host_open)(z8ui_overlay_host_t *host,
+                          void *page,
+                          const ZpOutput *output,
+                          uint32_t initial_view,
+                          uint32_t lang,
+                          void (*read_snapshot)(void *user_data, ExtSnapshot *out),
+                          void *user_data);
+    FxResult (*host_sync)(z8ui_overlay_host_t *host);
+    FxResult (*host_input)(z8ui_overlay_host_t *host, ZpEvent ev);
+    FxResult (*host_input_page)(z8ui_overlay_host_t *host, const z8ui_page_input_t *in);
+    FxResult (*host_close)(z8ui_overlay_host_t *host);
+
+    int (*ctrl_init)(z8ui_menu_controller_t *ctrl,
+                     z8ui_context_t *ui,
+                     uint32_t initial_page,
+                     uint32_t lang,
+                     void (*read_snapshot)(void *user_data, ExtSnapshot *out),
+                     void *user_data);
+    int (*ctrl_sync)(z8ui_menu_controller_t *ctrl);
+    int (*ctrl_input)(z8ui_menu_controller_t *ctrl, const z8ui_page_input_t *in);
+    void (*ctrl_deinit)(z8ui_menu_controller_t *ctrl);
+    z8ui_page_input_t (*input_from_zp)(ZpEvent ev);
+    void (*request_repaint)(z8ui_backend_ctx_t *bctx, ZpNative *native);
+
+    int (*zp_open)(ZpSession *s, const ZpPlugin *plugin, const ZpView *view);
+    void (*zp_close)(ZpSession *s);
+    FxResult (*zp_native_retarget)(ZpNative *n, ZpSession *s,
+                                   const ZpView *old, const ZpOutput *next);
+    FxResult (*zp_native_set_backend)(ZpNative *n, const ZpBackend *b, void *ctx);
+    FxResult (*zp_native_present)(ZpNative *n, void *page, ZpSession *s,
+                                  const ZpView *view, uint32_t now_ms);
+    FxResult (*zp_native_release)(ZpNative *n);
+    void (*zp_native_request)(ZpNative *n);
+    uint32_t (*zp_native_wait)(const ZpNative *n, uint32_t now, uint32_t stock);
+} z8ui_entry_table_t;
+
+extern const z8ui_entry_table_t z8ui_entry_table;
+
+#endif /* Z8_UI_DIRECT_PAINT */
+#endif /* Z8UI_ENTRY_H */

@@ -55,6 +55,11 @@ static FxResult backend_update(void *ctx_ptr, const ZpView *view,
         z8ui_resize(&bctx->ui, view->width, view->height);
     }
 
+    if (bctx->release_vg_pending) {
+        *next_ms = UINT32_MAX;
+        return FX_OK;
+    }
+
     if (bctx->on_update) {
         FxResult rc = bctx->on_update(bctx->user_data, &bctx->ui, view, now_ms);
         if (rc != FX_OK) {
@@ -79,6 +84,12 @@ static FxResult backend_paint(void *ctx_ptr, const ZpPaintTarget *target)
     }
     z8ui_vg_ops_t vg;
     z8ui_vg_ops_from_zp_vg(&vg, target->vg);
+
+    if (bctx->release_vg_pending) {
+        z8ui_release_vg(&bctx->ui, &vg);
+        bctx->release_vg_pending = 0u;
+        return FX_OK;
+    }
 
     if (bctx->last_output_epoch != target->output.epoch) {
         bctx->last_output_epoch = target->output.epoch;

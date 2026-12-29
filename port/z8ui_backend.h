@@ -19,6 +19,7 @@ typedef struct {
     void *user_data;
     uint32_t last_generation;
     uint32_t last_output_epoch;
+    uint8_t  release_vg_pending;
 } z8ui_backend_ctx_t;
 
 /* Populate z8ui_vg_ops_t directly from upstream ZpVg (includes vgSetiv/vgGetiv/vgChildImage). */

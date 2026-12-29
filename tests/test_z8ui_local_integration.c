@@ -1,0 +1,373 @@
+/**
+ * @file test_z8ui_local_integration.c
+ * Full local end-to-end integration test driving Z8UI through z8ui_entry_table
+ * and z8ui_overlay_host_t against real z8-extended native_display.c,
+ * z8_present_native.c, z8_ui.c, lut_page.c, and all Z8UI_PAGE tables.
+ */
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "z8ui_entry.h"
+#include "mock_vg.h"
+
+/* ---- Simulated Nikon GUI + OpenVG host ---- */
+typedef struct {
+    _Alignas(8) uint8_t raw[0x140];
+    void *attached;
+    uint32_t width;
+    uint32_t height;
+    uint32_t draw_calls;
+} FakeSurface;
+
+typedef struct {
+    _Alignas(8) uint8_t raw[96];
+} FakePage;
+
+static mock_vg_state_t g_mock_vg;
+static FakeSurface g_surface;
+static FakePage g_page;
+static uint32_t g_view_id = 3u;
+static uint32_t g_view_state = 1u;
+static uint8_t  g_view_mem[0x140];
+static uint8_t *g_current_view = g_view_mem;
+static uint32_t g_mutex_depth = 0u;
+static uint32_t g_gfx_depth = 0u;
+static uint32_t g_now_ms = 10000u; /* zp_clock_ms() provided by z8_refresh.c on host */
+
+static void stub_mutex_acq(void *m) { (void)m; ++g_mutex_depth; }
+static void stub_mutex_rel(void *m) { (void)m; assert(g_mutex_depth > 0u); --g_mutex_depth; }
+static void stub_gfx_acq(void) { assert(g_mutex_depth > 0u); ++g_gfx_depth; }
+static void stub_gfx_rel(void) { assert(g_gfx_depth > 0u); --g_gfx_depth; }
+static uint32_t stub_view_id(void *v) { (void)v; return g_view_id; }
+static uint32_t stub_view_state(void *v) { (void)v; return g_view_state; }
+static void *stub_current_page(void) { return &g_page; }
+static void stub_gui_base_init(void *o) { (void)o; }
+static void stub_gui_bind_target(void *o) { (void)o; }
+static uint32_t stub_gui_target_dims(void) { return g_surface.width | (g_surface.height << 16); }
+static void stub_gui_set_vis(void *o, uint32_t v) { *(uint32_t *)((uint8_t *)o + 0x28u) = v; }
+static uint32_t stub_gui_get_vis(void *o) { return *(uint32_t *)((uint8_t *)o + 0x28u); }
+static void stub_gui_mark_dirty(void *o) { *(uint32_t *)((uint8_t *)o + 0x3Cu) = 1u; }
+static uint32_t stub_gui_insert(void *surface, void *child)
+{
+    FakeSurface *s = (FakeSurface *)surface;
+    s->attached = child;
+    *(void **)((uint8_t *)child + 0x40u) = surface;
+    return 1u;
+}
+static uint32_t stub_gui_remove(void *surface, void *child)
+{
+    FakeSurface *s = (FakeSurface *)surface;
+    if (s->attached == child) s->attached = NULL;
+    *(void **)((uint8_t *)child + 0x40u) = NULL;
+    return 1u;
+}
+static uint32_t stub_gui_draw_body(void *surf, void *progress)
+{
+    (void)progress;
+    FakeSurface *s = (FakeSurface *)surf;
+    if (s->attached) {
+        uint32_t (*cb)(void *, void *) =
+            *(uint32_t (**)(void *, void *))((uint8_t *)s->attached + 0x48u);
+        if (cb) {
+            ++s->draw_calls;
+            assert(g_mutex_depth > 0u);
+            return cb(s->attached, NULL);
+        }
+    }
+    return 1u;
+}
+static uint32_t stub_gui_ext_draw_body(void *surf, void *a, void *b)
+{
+    (void)a; (void)b;
+    return stub_gui_draw_body(surf, NULL);
+}
+static uint32_t stub_obj_dispatch(void *surf, void *a, void *b)
+{
+    (void)a; (void)b;
+    return stub_gui_draw_body(surf, NULL);
+}
+static void stub_compositor_submit(void *a, uint32_t b, uint32_t c) { (void)a; (void)b; (void)c; }
+static uint32_t stub_list_count(void *l) { (void)l; return 0u; }
+static void *stub_list_begin(void *l) { (void)l; return NULL; }
+static void *stub_list_next(void *l, void **it) { (void)l; (void)it; return NULL; }
+static void stub_rgba_f32(uint32_t rgba, void *out)
+{
+    uint32_t *o = (uint32_t *)out;
+    o[0] = z8ui_u8_norm_to_f32((uint8_t)(rgba >> 24));
+    o[1] = z8ui_u8_norm_to_f32((uint8_t)(rgba >> 16));
+    o[2] = z8ui_u8_norm_to_f32((uint8_t)(rgba >> 8));
+    o[3] = z8ui_u8_norm_to_f32((uint8_t)(rgba));
+}
+static void stub_const_rect(const uint16_t *b, const uint32_t *d, const void *br, void *p) { (void)b; (void)d; (void)br; (void)p; }
+static void stub_trans_clear(const uint16_t *b, const uint32_t *d, void *p) { (void)b; (void)d; (void)p; }
+static uint32_t stub_target_enabled(uint32_t a, uint32_t b, uint32_t c) { (void)a; (void)b; (void)c; return 1u; }
+static void stub_target_enable(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { (void)a; (void)b; (void)c; (void)d; }
+static uint32_t stub_backing_rect(uint32_t a, uint32_t b, uint32_t c, void *out)
+{
+    (void)a; (void)b; (void)c;
+    uint16_t *r = (uint16_t *)out;
+    r[0] = 0; r[1] = 0; r[2] = (uint16_t)g_surface.width; r[3] = (uint16_t)g_surface.height;
+    return 1u;
+}
+static uint32_t stub_cur_dev(void) { return 0u; }
+static int32_t stub_vg_get_vector_size(uint32_t param) { return (param == Z8UI_VG_SCISSOR_RECTS) ? 4 : 0; }
+static uint32_t stub_vg_child_image(uint32_t parent, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    (void)parent; (void)x; (void)y;
+    return mock_vg_create_image(Z8UI_VG_FMT_SABGR_8888, w, h, 1u);
+}
+
+FxResult pb_output_initialize_global(void *s) { (void)s; return FX_OK; }
+uint32_t pb_output_valid(const void *s) { (void)s; return 1u; }
+uint32_t fx_native_vg_create_path(uintptr_t raw_fn) { return mock_vg_create_path_f32(raw_fn); }
+
+static uint8_t g_fake_mutex[16];
+const FxNativeDisplayProfile fx_native_display_profile = {
+    .ram_begin = 0x1000u,
+    .ram_end   = UINTPTR_MAX - 0x1000u,
+    .current_view_pointer = (uintptr_t)&g_current_view,
+    .gui_mutex = (uintptr_t)g_fake_mutex,
+    .shooting_view_id = 3u,
+    .gui_base_initialize = (uintptr_t)stub_gui_base_init,
+    .gui_bind_target = (uintptr_t)stub_gui_bind_target,
+    .gui_draw_body = (uintptr_t)stub_gui_draw_body,
+    .gui_extended_draw_body = (uintptr_t)stub_gui_ext_draw_body,
+    .native_object_dispatch = (uintptr_t)stub_obj_dispatch,
+    .gui_target_dimensions = (uintptr_t)stub_gui_target_dims,
+    .gui_set_visible = (uintptr_t)stub_gui_set_vis,
+    .gui_get_visible = (uintptr_t)stub_gui_get_vis,
+    .gui_mark_object_dirty = (uintptr_t)stub_gui_mark_dirty,
+    .gui_object_insert = (uintptr_t)stub_gui_insert,
+    .gui_object_remove = (uintptr_t)stub_gui_remove,
+    .native_menu_compositor_submit = (uintptr_t)stub_compositor_submit,
+    .native_mutex_acquire = (uintptr_t)stub_mutex_acq,
+    .native_mutex_release = (uintptr_t)stub_mutex_rel,
+    .native_graphics_acquire = (uintptr_t)stub_gfx_acq,
+    .native_graphics_release = (uintptr_t)stub_gfx_rel,
+    .native_graphics_current_device = (uintptr_t)stub_cur_dev,
+    .native_graphics_target_enabled = (uintptr_t)stub_target_enabled,
+    .native_graphics_target_enable = (uintptr_t)stub_target_enable,
+    .native_graphics_backing_rectangle = (uintptr_t)stub_backing_rect,
+    .native_view_id = (uintptr_t)stub_view_id,
+    .native_view_state = (uintptr_t)stub_view_state,
+    .native_current_page = (uintptr_t)stub_current_page,
+    .native_list_count = (uintptr_t)stub_list_count,
+    .native_list_begin = (uintptr_t)stub_list_begin,
+    .native_list_next = (uintptr_t)stub_list_next,
+    .native_rgba_float_conversion = (uintptr_t)stub_rgba_f32,
+    .native_constant_paint_rectangle = (uintptr_t)stub_const_rect,
+    .native_transparent_clear_rectangle = (uintptr_t)stub_trans_clear,
+    .vgCreatePath = 0x1234u,
+    .vgClearPath = (uintptr_t)mock_vg_clear_path,
+    .vgDestroyPath = (uintptr_t)mock_vg_destroy_path,
+    .vgAppendPathData = (uintptr_t)mock_vg_append_path_data,
+    .vgDrawPath = (uintptr_t)mock_vg_draw_path,
+    .vgCreatePaint = (uintptr_t)mock_vg_create_paint,
+    .vgDestroyPaint = (uintptr_t)mock_vg_destroy_paint,
+    .vgSetPaint = (uintptr_t)mock_vg_set_paint,
+    .vgGetPaint = (uintptr_t)mock_vg_get_paint,
+    .vgSetParameteri = (uintptr_t)mock_vg_set_parameteri,
+    .vgSetParameterfv = (uintptr_t)mock_vg_set_parameterfv,
+    .vgCreateImage = (uintptr_t)mock_vg_create_image,
+    .vgDestroyImage = (uintptr_t)mock_vg_destroy_image,
+    .vgImageSubData = (uintptr_t)mock_vg_image_sub_data,
+    .vgDrawImage = (uintptr_t)mock_vg_draw_image,
+    .vgGetError = (uintptr_t)mock_vg_get_error,
+    .vgSeti = (uintptr_t)mock_vg_seti,
+    .vgGeti = (uintptr_t)mock_vg_geti,
+    .vgSetfv = (uintptr_t)mock_vg_setfv,
+    .vgGetfv = (uintptr_t)mock_vg_getfv,
+    .vgLoadMatrix = (uintptr_t)mock_vg_load_matrix,
+    .vgGetMatrix = (uintptr_t)mock_vg_get_matrix,
+    .vgClear = (uintptr_t)mock_vg_clear,
+    .vgSetiv = (uintptr_t)mock_vg_setiv,
+    .vgGetiv = (uintptr_t)mock_vg_getiv,
+    .vgGetVectorSize = (uintptr_t)stub_vg_get_vector_size,
+    .vgChildImage = (uintptr_t)stub_vg_child_image,
+};
+
+/* ---- Simulated z8-extended ExtSnapshot & apply hooks ---- */
+typedef struct {
+    ExtSnapshot snap;
+    uint32_t lut_apply_count;
+    uint32_t af_apply_count;
+} SimCam;
+
+static SimCam g_cam;
+
+void ext_cfg_apply_lut(uint8_t master, uint8_t preview, uint8_t still_on, uint8_t live_on)
+{
+    ++g_cam.lut_apply_count;
+    g_cam.snap.lut_state.master_on = master ? 1u : 0u;
+    g_cam.snap.lut_state.preview_on = preview ? 1u : 0u;
+    g_cam.snap.lut_state.still_on = still_on ? 1u : 0u;
+    g_cam.snap.lut_state.live_on = live_on ? 1u : 0u;
+}
+void ext_cfg_clear_lut(void) { g_cam.snap.lut_state.active_path[0] = 0; g_cam.snap.lut_state.master_on = 0u; }
+void ext_cfg_reset_lut_preview(void) {}
+void ext_cfg_apply_live(uint8_t r, uint8_t m, uint8_t p) { g_cam.snap.live_req = r; g_cam.snap.live_mute = m; g_cam.snap.live_pb_key = p; }
+void ext_cfg_apply_live_storage(uint8_t s) { g_cam.snap.live_storage = s; }
+void ext_cfg_apply_live_format(uint8_t f) { g_cam.snap.live_format = f; }
+uint32_t ext_cfg_get_live_format(void) { return g_cam.snap.live_format; }
+void ext_cfg_apply_filmsim(const Z8FilmSimConfig *c) { if (c) g_cam.snap.fs_cfg = *c; }
+void ext_cfg_apply_portrait(uint32_t on) { g_cam.snap.portrait_on = on; }
+void ext_cfg_request_action(uint32_t a) { (void)a; }
+void ext_cfg_apply_c64_limit(uint32_t l) { g_cam.snap.c64_limit = l; }
+void ext_cfg_apply_c64_hide_c20(uint32_t on) { g_cam.snap.c64_hide_c20 = on; }
+void ext_cfg_apply_pref_drive(uint32_t d) { g_cam.snap.pref_drive = d; }
+uint32_t ext_cfg_list_c64_slots(ExtC64SlotSummary *o, uint32_t c) { (void)o; (void)c; return 0u; }
+int ext_cfg_delete_c64_slot(uint32_t i) { (void)i; return 0; }
+void ext_cfg_apply_sq_master(uint32_t on) { g_cam.snap.sq_master_on = on; }
+void ext_cfg_apply_sq_reset_mode(void) {}
+void ext_cfg_follow_subject(uint32_t on) { g_cam.snap.af_follow_subject = on; }
+void ext_cfg_bird_af(uint32_t on) { g_cam.snap.af_bird_on = on; }
+void ext_cfg_apply_af_opt(uint32_t m, uint32_t p, uint32_t pfm, uint32_t bfm, uint32_t w2)
+{
+    ++g_cam.af_apply_count;
+    g_cam.snap.af_master_on = m;
+    g_cam.snap.af_preset = p;
+    g_cam.snap.af_pol_feat_mask = pfm;
+    g_cam.snap.af_b1_feat_mask = bfm;
+    g_cam.snap.af_wave2_on = w2;
+}
+void ext_cfg_apply_af_c2(uint32_t mode) { g_cam.snap.af_c2_hd_mode = mode; }
+void ext_cfg_apply_faceprio(uint32_t m, uint32_t bb, uint32_t s, uint32_t mv, uint32_t hk)
+{
+    (void)bb; (void)s; (void)mv; (void)hk;
+    g_cam.snap.fp_mode = m;
+}
+void ext_cfg_apply_face_auto_learn(uint32_t on) { (void)on; }
+uint32_t z8_faceprio_enrolled_count(void) { return 2u; }
+void z8_af_preset_params(uint32_t p, uint32_t *pp, uint32_t *pm, uint32_t *bm, uint8_t *w2)
+{
+    (void)p;
+    if (pp) *pp = 0u;
+    if (pm) *pm = 0u;
+    if (bm) *bm = 0u;
+    if (w2) *w2 = 0u;
+}
+const Z8UiText k_fp_m_reid  = LABEL4("VIP Re-ID", "VIP 重识别", "VIP 重識別", "VIP 再識別");
+const Z8UiText k_fp_m_left  = LABEL4("Left", "左侧", "左側", "左");
+const Z8UiText k_fp_m_right = LABEL4("Right", "右侧", "右側", "右");
+const Z8UiText k_af_strategy[4] = {
+    LABEL4("Balanced", "均衡", "均衡", "バランス"),
+    LABEL4("Stick", "锁定", "鎖定", "追従"),
+    LABEL4("Responsive", "灵敏", "靈敏", "敏速"),
+    LABEL4("Custom", "自定义", "自訂", "カスタム"),
+};
+
+static void read_cam_snapshot(void *ud, ExtSnapshot *out)
+{
+    *out = ((SimCam *)ud)->snap;
+}
+
+static void setup_fake_page(uint32_t w, uint32_t h)
+{
+    memset(&g_surface, 0, sizeof(g_surface));
+    memset(&g_page, 0, sizeof(g_page));
+    g_surface.width = w;
+    g_surface.height = h;
+    *(void **)(g_page.raw + 32u) = &g_surface;
+}
+
+int main(void)
+{
+    const z8ui_entry_table_t *tbl = &z8ui_entry_table;
+    assert(tbl->magic == Z8UI_ENTRY_MAGIC);
+    assert(tbl->version == Z8UI_ENTRY_VERSION);
+    assert(tbl->struct_size == sizeof(z8ui_entry_table_t));
+    assert(tbl->host_bytes == sizeof(z8ui_overlay_host_t));
+    assert(tbl->zp_backend != NULL);
+    assert(tbl->host_open != NULL && tbl->host_sync != NULL);
+    assert(tbl->host_input != NULL && tbl->host_input_page != NULL && tbl->host_close != NULL);
+    assert(tbl->view_is_config(VIEW_LUT) == 1);
+    assert(tbl->view_is_config(VIEW_FACE_LIST) == 0);
+    assert(tbl->view_is_config(VIEW_FACE_DETAIL) == 0);
+    assert(tbl->view_is_config(VIEW_PHOTO_SOURCE) == 0);
+
+    mock_vg_init(&g_mock_vg);
+    mock_vg_bind(&g_mock_vg);
+    setup_fake_page(720u, 480u);
+
+    memset(&g_cam, 0, sizeof(g_cam));
+    strcpy(g_cam.snap.lut_state.active_path, "local_test.cube");
+    g_cam.snap.lut_state.preview_on = 1u;
+    g_cam.snap.af_master_on = 1u;
+
+    z8ui_overlay_host_t *host = (z8ui_overlay_host_t *)calloc(1, sizeof(*host));
+    assert(host != NULL);
+
+    /* 1. Open VIEW_LUT on LCD (720x480) via entry table. */
+    ZpOutput lcd = {
+        .epoch = 1u, .target = ZP_LCD, .width = 720u, .height = 480u,
+        .viewport = { 0, 0, 720, 480 },
+    };
+    assert(tbl->host_open(host, &g_page, &lcd, VIEW_LUT, 1u, read_cam_snapshot, &g_cam) == FX_OK);
+    assert(host->attached == 1u && host->ctrl_ready == 1u);
+    assert(g_surface.draw_calls >= 1u);
+    assert(g_mock_vg.total_draw_path > 0u);
+    assert(g_mock_vg.invalid_handle_errs == 0u);
+    assert(g_mutex_depth == 0u && g_gfx_depth == 0u);
+
+    /* 2. Move focus to row 1 (LUT Master) and press OK via ZpEvent -> mutates ExtSnapshot & repaints. */
+    g_now_ms += 50u;
+    uint32_t draws_before = g_surface.draw_calls;
+    assert(tbl->host_input(host, (ZpEvent){ .kind = ZP_DOWN }) == FX_OK);
+    assert(tbl->host_input(host, (ZpEvent){ .kind = ZP_OK }) == FX_OK);
+    assert(g_cam.lut_apply_count == 1u);
+    assert(g_cam.snap.lut_state.master_on == 1u);
+    assert(g_surface.draw_calls > draws_before);
+
+    /* 3. Rear dial via ZpEvent + ? help via host_input_page. */
+    g_now_ms += 50u;
+    assert(tbl->host_input(host, (ZpEvent){ .kind = ZP_REAR_DIAL, .steps = 1 }) == FX_OK);
+    z8ui_page_input_t help_ev = { .kind = Z8UI_INPUT_HELP };
+    assert(tbl->host_input_page(host, &help_ev) == FX_OK);
+    assert(host->controller.view.help_visible == 1u);
+    assert(tbl->host_input_page(host, &help_ev) == FX_OK);
+    assert(host->controller.view.help_visible == 0u);
+
+    /* 4. Close LCD session cleanly (releases all LCD VG handles), then retarget to EVF (800x600). */
+    assert(tbl->host_close(host) == FX_OK);
+    assert(g_mock_vg.live_paths == 0u && g_mock_vg.live_paints == 0u && g_mock_vg.live_images == 0u);
+    setup_fake_page(800u, 600u);
+    ZpOutput evf = {
+        .epoch = 2u, .target = ZP_EVF, .width = 800u, .height = 600u,
+        .viewport = { 0, 0, 800, 600 },
+    };
+    g_now_ms += 50u;
+    assert(tbl->host_open(host, &g_page, &evf, VIEW_AF_OPT, 0u, read_cam_snapshot, &g_cam) == FX_OK);
+    assert(host->backend.ui.width == 800 && host->backend.ui.height == 600);
+    assert(g_surface.draw_calls >= 1u);
+
+    /* 5. Opening non-config VIEW_FACE_LIST must refuse and leave active config host intact. */
+    assert(tbl->host_open(host, &g_page, &evf, VIEW_FACE_LIST, 0u, read_cam_snapshot, &g_cam) == FX_EMPTY);
+
+    /* 6. Safe bypass activation during active session cleanly detaches host on sync. */
+    g_cam.snap.safe_bypass = 1u;
+    g_now_ms += 50u;
+    assert(tbl->host_sync(host) == FX_EMPTY);
+    assert(host->attached == 0u && g_surface.attached == NULL);
+
+    /* 7. Re-open after bypass clears, simulate in-flight paint -> FX_BUSY guard, then clean close. */
+    g_cam.snap.safe_bypass = 0u;
+    g_now_ms += 50u;
+    assert(tbl->host_open(host, &g_page, &evf, VIEW_ROOT, 0u, read_cam_snapshot, &g_cam) == FX_OK);
+    assert(host->attached == 1u);
+    atomic_store(&host->native.display.painting, 1);
+    assert(tbl->host_close(host) == FX_BUSY);
+    assert(host->attached == 1u);
+    atomic_store(&host->native.display.painting, 0);
+    assert(tbl->host_close(host) == FX_OK);
+    assert(host->attached == 0u && g_surface.attached == NULL);
+    assert(g_mutex_depth == 0u && g_gfx_depth == 0u);
+    assert(g_mock_vg.invalid_handle_errs == 0u);
+    assert(g_mock_vg.live_paths == 0u && g_mock_vg.live_paints == 0u && g_mock_vg.live_images == 0u);
+
+    free(host);
+    printf("[PASS] test_z8ui_local_integration (entry table + overlay host + LCD/EVF + LUT/AF + non-config + safe_bypass + FX_BUSY)\n");
+    return 0;
+}
