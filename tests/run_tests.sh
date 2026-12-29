@@ -48,13 +48,14 @@ echo "LVGL source count: ${#LVGL_SRCS[@]}"
 COMMON_INC=(
   "-I$ROOT/port"
   "-I$ROOT/draw_openvg"
+  "-I$ROOT/adapter"
   "-I$ROOT/lvgl"
   "-I$ROOT/lvgl/include"
   "-I$ROOT/lvgl/src"
   "-DLV_CONF_INCLUDE_SIMPLE"
 )
 
-echo "=== [1/3] Compiling LVGL + Z8UI host library (ASan + UBSan) ==="
+echo "=== [1/4] Compiling LVGL + Z8UI host library (ASan + UBSan) ==="
 mkdir -p "$work/host_objs"
 HOST_CFLAGS=(
   -std=c11 -O1 -g -D_POSIX_C_SOURCE=200809L
@@ -65,7 +66,7 @@ HOST_CFLAGS=(
 
 HOST_OBJS=()
 HOST_PIDS=()
-for src in "${LVGL_SRCS[@]}" "$ROOT/port/z8ui_font.c" "$ROOT/port/z8ui_port.c" "$ROOT/draw_openvg/z8ui_draw_openvg.c" "$ROOT/tests/mock_vg.c"; do
+for src in "${LVGL_SRCS[@]}" "$ROOT/port/z8ui_font.c" "$ROOT/port/z8ui_port.c" "$ROOT/draw_openvg/z8ui_draw_openvg.c" "$ROOT/adapter/z8ui_page_lvgl.c" "$ROOT/tests/mock_vg.c"; do
   rel="${src#$ROOT/}"
   obj="$work/host_objs/${rel//\//_}.o"
   extra=()
@@ -83,13 +84,13 @@ for pid in "${HOST_PIDS[@]}"; do
   wait "$pid"
 done
 
-echo "=== [1/3] Running test_z8ui_openvg ==="
+echo "=== [1/4] Running test_z8ui_openvg ==="
 "$HOST_CC" "${HOST_CFLAGS[@]}" -I"$ROOT/tests" \
   "$ROOT/tests/test_z8ui_openvg.c" "${HOST_OBJS[@]}" -lm -o "$work/test_z8ui_openvg"
 "$work/test_z8ui_openvg"
 
 if [[ -d "$UI_SDK_DIR" && -d "$Z8_EXT/core/ui" && -d "$Z8_EXT/core/display/include" ]]; then
-  echo "=== [2/3] Running test_z8ui_zp_backend against z8-extended ($Z8_EXT) ==="
+  echo "=== [2/4] Running test_z8ui_zp_backend against z8-extended ($Z8_EXT) ==="
   "$HOST_CC" "${HOST_CFLAGS[@]}" -DZ8_UI_DIRECT_PAINT=1 -DV71R7_HOST_TEST \
     -I"$ROOT/tests" -I"$UI_SDK_DIR" \
     -I"$Z8_EXT/core/ui" -I"$Z8_EXT/core/display/include" -I"$Z8_EXT/core/include" \
@@ -106,12 +107,44 @@ if [[ -d "$UI_SDK_DIR" && -d "$Z8_EXT/core/ui" && -d "$Z8_EXT/core/display/inclu
     "$Z8_EXT/core/display/native_display.c" \
     "${HOST_OBJS[@]}" -lm -o "$work/test_z8ui_zp_backend"
   "$work/test_z8ui_zp_backend"
+
+  echo "=== [3/4] Running test_z8ui_lut_pilot against real Z8UI_PAGE tables ==="
+  Z8_PAGE_SRCS=("$Z8_EXT/core/ui/z8_ui.c")
+  while IFS= read -r file; do
+    Z8_PAGE_SRCS+=("$Z8_EXT/$file")
+  done < <(sed -n 's/^Z8UI_PAGE(.*\"\([^\"]*\)\")$/\1/p' "$Z8_EXT/core/ui/pages.def" | sort -u)
+  Z8_EXT_INCS=(
+    "-I$UI_SDK_DIR"
+    "-I$Z8_EXT/core/ui"
+    "-I$Z8_EXT/core/include"
+    "-I$Z8_EXT/core/display/include"
+    "-I$Z8_EXT/core/layer0"
+    "-I$Z8_EXT/core/runtime/ext_menu"
+    "-I$Z8_EXT/modules/c64-slots/src"
+    "-I$Z8_EXT/modules/sq-video/src"
+    "-I$Z8_EXT/modules/filmsim-hdf/src/include"
+    "-I$Z8_EXT/modules/live-photo/src/ui"
+    "-I$Z8_EXT/modules/ai-af"
+    "-I$Z8_EXT/modules/ai-af/include"
+    "-I$Z8_EXT/modules/face-priority"
+    "-I$Z8_EXT/modules/face-priority/include"
+    "-I$Z8_EXT/modules/face-priority/integration"
+    "-I$Z8_EXT/modules/face-priority/reid_engine"
+    "-I$Z8_EXT/modules/face-priority/ui"
+  )
+  "$HOST_CC" "${HOST_CFLAGS[@]}" -DZ8_UI_DIRECT_PAINT=1 -DV71R7_HOST_TEST -DZ8_MENU_SIM \
+    -I"$ROOT/tests" "${Z8_EXT_INCS[@]}" \
+    "$ROOT/adapter/z8ui_z8ext_bridge.c" \
+    "$ROOT/tests/test_z8ui_lut_pilot.c" \
+    "${Z8_PAGE_SRCS[@]}" \
+    "${HOST_OBJS[@]}" -lm -o "$work/test_z8ui_lut_pilot"
+  "$work/test_z8ui_lut_pilot"
 else
-  echo "=== [2/3] Skipping ZpBackend host test (Z8_EXTENDED_DIR/ui not found: $Z8_EXT) ==="
+  echo "=== [2/4 & 3/4] Skipping z8-extended host tests (Z8_EXTENDED_DIR/ui not found: $Z8_EXT) ==="
 fi
 
 if command -v "$FW_CC" >/dev/null 2>&1; then
-  echo "=== [3/3] AArch64 EL1 freestanding cross-compile (-mgeneral-regs-only, zero .data/.bss) ==="
+  echo "=== [4/4] AArch64 EL1 freestanding cross-compile (-mgeneral-regs-only, zero .data/.bss) ==="
   mkdir -p "$work/fw_objs"
   FW_CFLAGS=(
     --target=aarch64-none-elf -mcpu=cortex-a53 -Oz -std=c11
@@ -124,7 +157,7 @@ if command -v "$FW_CC" >/dev/null 2>&1; then
   )
   FW_OBJS=()
   FW_PIDS=()
-  for src in "${LVGL_SRCS[@]}" "$ROOT/port/z8ui_font.c" "$ROOT/port/z8ui_port.c" "$ROOT/draw_openvg/z8ui_draw_openvg.c"; do
+  for src in "${LVGL_SRCS[@]}" "$ROOT/port/z8ui_font.c" "$ROOT/port/z8ui_port.c" "$ROOT/draw_openvg/z8ui_draw_openvg.c" "$ROOT/adapter/z8ui_page_lvgl.c"; do
     rel="${src#$ROOT/}"
     obj="$work/fw_objs/${rel//\//_}.o"
     "$FW_CC" "${FW_CFLAGS[@]}" -c "$src" -o "$obj" &
@@ -178,6 +211,11 @@ LD
     --undefined=z8ui_font_init_with_provider
     --undefined=z8ui_draw_openvg_get_stats
     --undefined=z8ui_vg_create_path_f32_tramp
+    --undefined=z8ui_page_view_init
+    --undefined=z8ui_page_view_deinit
+    --undefined=z8ui_page_view_sync
+    --undefined=z8ui_page_view_set_focus
+    --undefined=z8ui_page_view_handle_input
     --undefined=lv_label_create
     --undefined=lv_label_set_text
     --undefined=lv_button_create
@@ -195,5 +233,5 @@ LD
   llvm-size "$work/z8ui_check.elf"
   echo "[PASS] AArch64 EL1 linked with ld.lld --gc-sections: 0 B .data, 0 B .bss, 0 unresolved symbols"
 else
-  echo "=== [3/3] Skipping AArch64 cross-compile ($FW_CC not on PATH) ==="
+  echo "=== [4/4] Skipping AArch64 cross-compile ($FW_CC not on PATH) ==="
 fi
