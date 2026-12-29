@@ -65,7 +65,29 @@ void ext_cfg_apply_filmsim(const Z8FilmSimConfig *cfg)
 }
 void ext_cfg_apply_portrait(uint32_t on) { g_cam.snap.portrait_on = on; }
 void ext_cfg_request_action(uint32_t act_bit) { (void)act_bit; }
+void ext_cfg_apply_c64_limit(uint32_t lim) { (void)lim; }
+void ext_cfg_apply_c64_hide_c20(uint32_t on) { (void)on; }
+void ext_cfg_apply_pref_drive(uint32_t drv) { (void)drv; }
+uint32_t ext_cfg_list_c64_slots(ExtC64SlotSummary *out, uint32_t cap) { (void)out; (void)cap; return 0u; }
+int ext_cfg_delete_c64_slot(uint32_t idx) { (void)idx; return 0; }
+void ext_cfg_apply_sq_master(uint32_t on) { (void)on; }
+void ext_cfg_apply_sq_reset_mode(void) {}
+void ext_cfg_follow_subject(uint32_t on) { (void)on; }
+void ext_cfg_bird_af(uint32_t on) { (void)on; }
+void ext_cfg_apply_af_opt(uint32_t m, uint32_t p, uint32_t pfm, uint32_t bfm, uint32_t w2) { (void)m; (void)p; (void)pfm; (void)bfm; (void)w2; }
+void ext_cfg_apply_af_c2(uint32_t mode) { (void)mode; }
+void ext_cfg_apply_faceprio(uint32_t m, uint32_t bb, uint32_t s, uint32_t mv, uint32_t hk) { (void)m; (void)bb; (void)s; (void)mv; (void)hk; }
+void ext_cfg_apply_face_auto_learn(uint32_t on) { (void)on; }
 uint32_t z8_faceprio_enrolled_count(void) { return 0u; }
+void z8_af_preset_params(uint32_t preset, uint32_t *out_pol_profile,
+                         uint32_t *out_pol_mask, uint32_t *out_b1_mask, uint8_t *out_wave2)
+{
+    (void)preset;
+    if (out_pol_profile) *out_pol_profile = 0u;
+    if (out_pol_mask) *out_pol_mask = 0u;
+    if (out_b1_mask) *out_b1_mask = 0u;
+    if (out_wave2) *out_wave2 = 0u;
+}
 /* Shared text constants normally exported by ext_menu_ui.c (used by root_page.c). */
 const Z8UiText k_fp_m_reid  = LABEL4("VIP Re-ID", "VIP 重识别", "VIP 重識別", "VIP 再識別");
 const Z8UiText k_fp_m_left  = LABEL4("Left", "左侧", "左側", "左");

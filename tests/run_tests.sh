@@ -139,6 +139,14 @@ if [[ -d "$UI_SDK_DIR" && -d "$Z8_EXT/core/ui" && -d "$Z8_EXT/core/display/inclu
     "${Z8_PAGE_SRCS[@]}" \
     "${HOST_OBJS[@]}" -lm -o "$work/test_z8ui_lut_pilot"
   "$work/test_z8ui_lut_pilot"
+  echo "=== [3b/4] Running test_z8ui_all_config_pages (all 12 config views) ==="
+  "$HOST_CC" "${HOST_CFLAGS[@]}" -DZ8_UI_DIRECT_PAINT=1 -DV71R7_HOST_TEST -DZ8_MENU_SIM \
+    -I"$ROOT/tests" "${Z8_EXT_INCS[@]}" \
+    "$ROOT/adapter/z8ui_z8ext_bridge.c" \
+    "$ROOT/tests/test_z8ui_all_config_pages.c" \
+    "${Z8_PAGE_SRCS[@]}" \
+    "${HOST_OBJS[@]}" -lm -o "$work/test_z8ui_all_config_pages"
+  "$work/test_z8ui_all_config_pages"
 else
   echo "=== [2/4 & 3/4] Skipping z8-extended host tests (Z8_EXTENDED_DIR/ui not found: $Z8_EXT) ==="
 fi
@@ -176,14 +184,41 @@ if command -v "$FW_CC" >/dev/null 2>&1; then
       -c "$ROOT/port/z8ui_backend.c" -o "$work/fw_objs/z8ui_backend.o" &
     FW_PIDS+=($!)
     FW_OBJS+=("$work/fw_objs/z8ui_backend.o")
+    "$FW_CC" "${FW_CFLAGS[@]}" -DZ8_UI_DIRECT_PAINT=1 "${Z8_EXT_INCS[@]}" \
+      -c "$ROOT/adapter/z8ui_z8ext_bridge.c" -o "$work/fw_objs/z8ui_z8ext_bridge.o" &
+    FW_PIDS+=($!)
+    FW_OBJS+=("$work/fw_objs/z8ui_z8ext_bridge.o")
   fi
   for pid in "${FW_PIDS[@]}"; do
     wait "$pid"
   done
 
   cat > "$work/z8ui_check.ld" <<'LD'
-fx_native_vg_create_path = 0x401a0100;
-zp_native_request        = 0x401b0100;
+fx_native_vg_create_path  = 0x401a0100;
+zp_native_request         = 0x401b0100;
+z8ui_page                 = 0x401b0104;
+z8ui_layout               = 0x401b0108;
+z8ui_state                = 0x401b010c;
+z8ui_checked              = 0x401b0110;
+z8ui_format               = 0x401b0114;
+z8ui_press                = 0x401b0118;
+z8ui_pick                 = 0x401b011c;
+z8ui_begin                = 0x401b0120;
+ext_cfg_apply_c64_limit   = 0x401b0124;
+ext_cfg_apply_c64_hide_c20 = 0x401b0128;
+ext_cfg_apply_pref_drive  = 0x401b012c;
+ext_cfg_request_action    = 0x401b0130;
+ext_cfg_list_c64_slots    = 0x401b0134;
+ext_cfg_delete_c64_slot   = 0x401b0138;
+ext_cfg_apply_sq_master   = 0x401b013c;
+ext_cfg_apply_sq_reset_mode = 0x401b0140;
+ext_cfg_follow_subject    = 0x401b0144;
+ext_cfg_bird_af           = 0x401b0148;
+ext_cfg_apply_af_opt      = 0x401b014c;
+ext_cfg_apply_af_c2       = 0x401b0150;
+ext_cfg_apply_faceprio    = 0x401b0154;
+ext_cfg_apply_face_auto_learn = 0x401b0158;
+z8_af_preset_params       = 0x401b015c;
 memcpy                   = 0x401a0200;
 memmove                  = 0x401a0204;
 memset                   = 0x401a0208;
@@ -228,6 +263,9 @@ LD
   )
   if [[ -f "$work/fw_objs/z8ui_backend.o" ]]; then
     KEEP_SYMS+=(--undefined=z8ui_zp_backend --undefined=z8ui_backend_request_repaint)
+  fi
+  if [[ -f "$work/fw_objs/z8ui_z8ext_bridge.o" ]]; then
+    KEEP_SYMS+=(--undefined=z8ui_view_is_config --undefined=z8ui_menu_controller_init --undefined=z8ui_menu_controller_sync --undefined=z8ui_menu_controller_input --undefined=z8ui_menu_controller_deinit --undefined=z8ui_input_from_zp_event)
   fi
   ld.lld --gc-sections --entry=z8ui_init "${KEEP_SYMS[@]}" -T "$work/z8ui_check.ld" "${FW_OBJS[@]}" -o "$work/z8ui_check.elf"
   llvm-size "$work/z8ui_check.elf"
