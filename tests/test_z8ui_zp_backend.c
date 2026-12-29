@@ -129,6 +129,12 @@ static uint32_t stub_backing_rect(uint32_t a, uint32_t b, uint32_t c, void *out)
     return 1u;
 }
 static uint32_t stub_cur_dev(void) { return 0u; }
+static int32_t stub_vg_get_vector_size(uint32_t param) { return (param == Z8UI_VG_SCISSOR_RECTS) ? 4 : 0; }
+static uint32_t stub_vg_child_image(uint32_t parent, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    (void)parent; (void)x; (void)y;
+    return mock_vg_create_image(Z8UI_VG_FMT_SABGR_8888, w, h, 1u);
+}
 
 FxResult pb_output_initialize_global(void *s) { (void)s; return FX_OK; }
 uint32_t pb_output_valid(const void *s) { (void)s; return 1u; }
@@ -193,6 +199,10 @@ const FxNativeDisplayProfile fx_native_display_profile = {
     .vgLoadMatrix = (uintptr_t)mock_vg_load_matrix,
     .vgGetMatrix = (uintptr_t)mock_vg_get_matrix,
     .vgClear = (uintptr_t)mock_vg_clear,
+    .vgSetiv = (uintptr_t)mock_vg_setiv,
+    .vgGetiv = (uintptr_t)mock_vg_getiv,
+    .vgGetVectorSize = (uintptr_t)stub_vg_get_vector_size,
+    .vgChildImage = (uintptr_t)stub_vg_child_image,
 };
 
 static int dummy_accept(const ZpView *v) { (void)v; return 1; }
@@ -258,8 +268,6 @@ int main(void)
     assert(pool && bctx && native);
 
     assert(z8ui_init(&bctx->ui, pool, LV_MEM_SIZE, 720u, 480u, host_clock_ms) == 0);
-    bctx->opt_vgSetiv = mock_vg_setiv;
-    bctx->opt_vgGetiv = mock_vg_getiv;
 
     PilotApp app = {0};
     lv_obj_t *scr = lv_screen_active();
@@ -356,7 +364,7 @@ int main(void)
     zp_close(&session);
 
     z8ui_vg_ops_t ops;
-    z8ui_vg_ops_from_profile(&ops, &fx_native_display_profile, bctx);
+    mock_vg_fill_ops(&ops, 1);
     z8ui_release_vg(&bctx->ui, &ops);
     assert(g_mock_vg.live_paths == 0u);
     assert(g_mock_vg.live_paints == 0u);

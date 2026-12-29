@@ -70,7 +70,8 @@
 #define Z8UI_VG_F32_ONE               0x3F800000u
 
 typedef struct {
-    /* Path creation wrapper: passes datatype=F(3), scale=1.0f, bias=0.0f, caps=0xfff. */
+    /* Path creation wrapper: either ZpVg's zero-arg create_path() or a raw trampoline. */
+    uint32_t (*create_path)(void);
     uint32_t (*create_path_f32)(uintptr_t raw_fn);
     uintptr_t vgCreatePath_raw;
 

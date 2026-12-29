@@ -86,10 +86,10 @@ static int ensure_vg_handles(z8ui_vg_draw_unit_t *u)
     if (u->vg_handles_ready) {
         return 1;
     }
-    if (!vg || !vg->create_path_f32 || !vg->vgCreatePaint || !vg->vgSetParameteri) {
+    if (!vg || (!vg->create_path && !vg->create_path_f32) || !vg->vgCreatePaint || !vg->vgSetParameteri) {
         return 0;
     }
-    u->scratch_path = vg->create_path_f32(vg->vgCreatePath_raw);
+    u->scratch_path = vg->create_path ? vg->create_path() : vg->create_path_f32(vg->vgCreatePath_raw);
     u->fill_paint = vg->vgCreatePaint();
     u->stroke_paint = vg->vgCreatePaint();
     if (!u->scratch_path || !u->fill_paint || !u->stroke_paint) {

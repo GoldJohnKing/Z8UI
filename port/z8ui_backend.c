@@ -1,57 +1,46 @@
 /**
  * @file z8ui_backend.c
- * ZpBackend bridge implementation (pure .text/.rodata, zero .data/.bss).
+ * ZpBackend bridge implementation against z8-ui sdk/z8_backend.h (zero .data/.bss).
  */
 #include "z8ui_backend.h"
 
 #if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
 
-static uint32_t profile_create_path_f32(uintptr_t raw_fn)
+void z8ui_vg_ops_from_zp_vg(z8ui_vg_ops_t *out, const ZpVg *zp_vg)
 {
-    return fx_native_vg_create_path(raw_fn);
-}
-
-void z8ui_vg_ops_from_profile(z8ui_vg_ops_t *out,
-                              const FxNativeDisplayProfile *prof,
-                              const z8ui_backend_ctx_t *bctx)
-{
-    if (!out || !prof) {
+    if (!out || !zp_vg) {
         return;
     }
     uint8_t *raw = (uint8_t *)out;
     for (size_t i = 0; i < sizeof(*out); ++i) {
         raw[i] = 0u;
     }
-    out->create_path_f32  = profile_create_path_f32;
-    out->vgCreatePath_raw = prof->vgCreatePath;
-    out->vgClearPath      = (void (*)(uint32_t, uint32_t))(uintptr_t)prof->vgClearPath;
-    out->vgDestroyPath    = (void (*)(uint32_t))(uintptr_t)prof->vgDestroyPath;
-    out->vgAppendPathData = (void (*)(uint32_t, int32_t, const uint8_t *, const void *))(uintptr_t)prof->vgAppendPathData;
-    out->vgDrawPath       = (void (*)(uint32_t, uint32_t))(uintptr_t)prof->vgDrawPath;
-    out->vgCreatePaint    = (uint32_t (*)(void))(uintptr_t)prof->vgCreatePaint;
-    out->vgDestroyPaint   = (void (*)(uint32_t))(uintptr_t)prof->vgDestroyPaint;
-    out->vgSetPaint       = (void (*)(uint32_t, uint32_t))(uintptr_t)prof->vgSetPaint;
-    out->vgGetPaint       = (uint32_t (*)(uint32_t))(uintptr_t)prof->vgGetPaint;
-    out->vgSetParameteri  = (void (*)(uint32_t, uint32_t, int32_t))(uintptr_t)prof->vgSetParameteri;
-    out->vgSetParameterfv = (void (*)(uint32_t, uint32_t, int32_t, const void *))(uintptr_t)prof->vgSetParameterfv;
-    out->vgCreateImage    = (uint32_t (*)(uint32_t, int32_t, int32_t, uint32_t))(uintptr_t)prof->vgCreateImage;
-    out->vgDestroyImage   = (void (*)(uint32_t))(uintptr_t)prof->vgDestroyImage;
-    out->vgImageSubData   = (void (*)(uint32_t, const void *, int32_t, uint32_t, int32_t, int32_t, int32_t, int32_t))(uintptr_t)prof->vgImageSubData;
-    out->vgDrawImage      = (void (*)(uint32_t))(uintptr_t)prof->vgDrawImage;
-    out->vgGetError       = (uint32_t (*)(void))(uintptr_t)prof->vgGetError;
-    out->vgSeti           = (void (*)(uint32_t, int32_t))(uintptr_t)prof->vgSeti;
-    out->vgGeti           = (uint32_t (*)(uint32_t))(uintptr_t)prof->vgGeti;
-    out->vgSetfv          = (void (*)(uint32_t, int32_t, const void *))(uintptr_t)prof->vgSetfv;
-    out->vgGetfv          = (void (*)(uint32_t, int32_t, void *))(uintptr_t)prof->vgGetfv;
-    out->vgLoadMatrix     = (void (*)(const void *))(uintptr_t)prof->vgLoadMatrix;
-    out->vgGetMatrix      = (void (*)(void *))(uintptr_t)prof->vgGetMatrix;
-    out->vgClear          = (void (*)(int32_t, int32_t, int32_t, int32_t))(uintptr_t)prof->vgClear;
-
-    if (bctx) {
-        out->vgSetiv      = bctx->opt_vgSetiv;
-        out->vgGetiv      = bctx->opt_vgGetiv;
-        out->vgChildImage = bctx->opt_vgChildImage;
-    }
+    out->create_path      = zp_vg->create_path;
+    out->vgClearPath      = zp_vg->vgClearPath;
+    out->vgDestroyPath    = zp_vg->vgDestroyPath;
+    out->vgAppendPathData = zp_vg->vgAppendPathData;
+    out->vgDrawPath       = zp_vg->vgDrawPath;
+    out->vgCreatePaint    = zp_vg->vgCreatePaint;
+    out->vgDestroyPaint   = zp_vg->vgDestroyPaint;
+    out->vgSetPaint       = zp_vg->vgSetPaint;
+    out->vgGetPaint       = zp_vg->vgGetPaint;
+    out->vgSetParameteri  = zp_vg->vgSetParameteri;
+    out->vgSetParameterfv = zp_vg->vgSetParameterfv;
+    out->vgCreateImage    = zp_vg->vgCreateImage;
+    out->vgDestroyImage   = zp_vg->vgDestroyImage;
+    out->vgImageSubData   = zp_vg->vgImageSubData;
+    out->vgDrawImage      = zp_vg->vgDrawImage;
+    out->vgGetError       = zp_vg->vgGetError;
+    out->vgSeti           = zp_vg->vgSeti;
+    out->vgGeti           = zp_vg->vgGeti;
+    out->vgSetfv          = zp_vg->vgSetfv;
+    out->vgGetfv          = zp_vg->vgGetfv;
+    out->vgLoadMatrix     = zp_vg->vgLoadMatrix;
+    out->vgGetMatrix      = zp_vg->vgGetMatrix;
+    out->vgClear          = zp_vg->vgClear;
+    out->vgSetiv          = zp_vg->vgSetiv;
+    out->vgGetiv          = zp_vg->vgGetiv;
+    out->vgChildImage     = zp_vg->vgChildImage;
 }
 
 static FxResult backend_update(void *ctx_ptr, const ZpView *view,
@@ -62,7 +51,6 @@ static FxResult backend_update(void *ctx_ptr, const ZpView *view,
         return FX_ARGUMENT;
     }
 
-    /* Resize LVGL display if view bounds changed (e.g. LCD <-> EVF). */
     if (view->width > 0u && view->height > 0u) {
         z8ui_resize(&bctx->ui, view->width, view->height);
     }
@@ -74,7 +62,6 @@ static FxResult backend_update(void *ctx_ptr, const ZpView *view,
         }
     }
 
-    /* On generation change, force full repaint so native overlay starts clean. */
     if (bctx->last_generation != view->generation) {
         bctx->last_generation = view->generation;
         z8ui_invalidate_all(&bctx->ui);
@@ -91,7 +78,7 @@ static FxResult backend_paint(void *ctx_ptr, const ZpPaintTarget *target)
         return FX_ARGUMENT;
     }
     z8ui_vg_ops_t vg;
-    z8ui_vg_ops_from_profile(&vg, target->vg, bctx);
+    z8ui_vg_ops_from_zp_vg(&vg, target->vg);
 
     if (bctx->last_output_epoch != target->output.epoch) {
         bctx->last_output_epoch = target->output.epoch;
