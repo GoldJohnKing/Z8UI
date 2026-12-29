@@ -20,6 +20,12 @@ Clone this repository with submodules:
 git clone --recurse-submodules https://github.com/GoldJohnKing/Z8UI.git
 ```
 
+To run the host ASan/UBSan tests and the AArch64 EL1 freestanding check:
+
+```bash
+bash tests/run_tests.sh
+```
+
 To validate the checkout from `z8-extended` (`feat/ui-framework` direct-paint branch):
 
 ```bash

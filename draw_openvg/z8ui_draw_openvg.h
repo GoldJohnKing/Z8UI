@@ -1,0 +1,62 @@
+/**
+ * @file z8ui_draw_openvg.h
+ * Native OpenVG 1.1 Draw Unit for LVGL 9.6.1.
+ */
+#ifndef Z8UI_DRAW_OPENVG_H
+#define Z8UI_DRAW_OPENVG_H
+
+#include <stdint.h>
+#include "lvgl/lvgl.h"
+#include "z8ui_vg_ops.h"
+
+#define Z8UI_DRAW_UNIT_ID_OPENVG 10u
+#define Z8UI_VG_IMG_CACHE_SLOTS  64u
+
+typedef struct {
+    uint32_t handle;
+    const void *key_ptr;
+    uint32_t key_id;
+    uint16_t width;
+    uint16_t height;
+    uint8_t kind;     /* 1 = glyph A8, 2 = image */
+    uint8_t format;   /* lv_color_format_t */
+    uint8_t used;
+    uint8_t _pad;
+    uint32_t last_use;
+} z8ui_vg_img_slot_t;
+
+typedef struct z8ui_vg_draw_unit_s z8ui_vg_draw_unit_t;
+
+typedef struct {
+    uint32_t draw_tasks;
+    uint32_t fill_tasks;
+    uint32_t border_tasks;
+    uint32_t line_tasks;
+    uint32_t label_tasks;
+    uint32_t image_tasks;
+    uint32_t cache_hits;
+    uint32_t cache_misses;
+    uint32_t cache_evictions;
+    uint32_t vg_errors;
+} z8ui_vg_stats_t;
+
+/* Register the OpenVG draw unit with LVGL (must be called after lv_init()). */
+z8ui_vg_draw_unit_t *z8ui_draw_openvg_init(void);
+
+/* Begin/end a synchronous OpenVG paint frame (called inside host VG locks). */
+int z8ui_draw_openvg_begin_frame(z8ui_vg_draw_unit_t *u,
+                                 const z8ui_vg_ops_t *vg,
+                                 int32_t vp_x, int32_t vp_y,
+                                 int32_t vp_w, int32_t vp_h,
+                                 int32_t surf_h);
+int z8ui_draw_openvg_end_frame(z8ui_vg_draw_unit_t *u);
+
+/* Destroy all retained VGPath, VGPaint, and cached VGImage handles.
+ * Must be called while a valid OpenVG context is active before page teardown. */
+void z8ui_draw_openvg_release_vg(z8ui_vg_draw_unit_t *u, const z8ui_vg_ops_t *vg);
+
+/* Query draw/cache statistics for testing and profiling. */
+void z8ui_draw_openvg_get_stats(const z8ui_vg_draw_unit_t *u, z8ui_vg_stats_t *out);
+void z8ui_draw_openvg_reset_stats(z8ui_vg_draw_unit_t *u);
+
+#endif /* Z8UI_DRAW_OPENVG_H */
