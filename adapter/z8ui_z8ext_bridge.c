@@ -662,12 +662,12 @@ int z8ui_menu_controller_sync(z8ui_menu_controller_t *ctrl)
 {
     if (!ctrl || !ctrl->read_snapshot) return -1;
 
-    ExtSnapshot snap;
-    uint8_t *sraw = (uint8_t *)&snap;
-    for (size_t i = 0; i < sizeof(snap); ++i) sraw[i] = 0u;
-    ctrl->read_snapshot(ctrl->user_data, &snap);
+    ExtSnapshot *snap = &ctrl->scratch_snap;
+    uint8_t *sraw = (uint8_t *)snap;
+    for (size_t i = 0; i < sizeof(*snap); ++i) sraw[i] = 0u;
+    ctrl->read_snapshot(ctrl->user_data, snap);
 
-    if (snap.safe_bypass) {
+    if (snap->safe_bypass) {
         ctrl->bypass_active = 1u;
         return 1;
     }
@@ -679,31 +679,31 @@ int z8ui_menu_controller_sync(z8ui_menu_controller_t *ctrl)
     }
     ctrl->non_config_requested = 0u;
 
-    z8ui_page_model_t model;
+    z8ui_page_model_t *model = &ctrl->scratch_model;
     const Z8UiPage *page = z8ui_page(ctrl->current_page);
     if (page) {
-        if (z8ui_build_page_model(&model, (uint16_t)ctrl->current_page, NULL,
-                                  page, &snap, ctrl->lang, ctrl->shown) != 0) {
+        if (z8ui_build_page_model(model, (uint16_t)ctrl->current_page, NULL,
+                                  page, snap, ctrl->lang, ctrl->shown) != 0) {
             return -1;
         }
     } else {
-        uint8_t *mraw = (uint8_t *)&model;
-        for (size_t i = 0; i < sizeof(model); ++i) mraw[i] = 0u;
-        model.page_id = (uint16_t)ctrl->current_page;
-        str_set(model.title, sizeof(model.title), default_page_title(ctrl->current_page));
+        uint8_t *mraw = (uint8_t *)model;
+        for (size_t i = 0; i < sizeof(*model); ++i) mraw[i] = 0u;
+        model->page_id = (uint16_t)ctrl->current_page;
+        str_set(model->title, sizeof(model->title), default_page_title(ctrl->current_page));
         switch (ctrl->current_page) {
-            case VIEW_C64:      build_c64_model(&model, &snap, ctrl->lang); break;
-            case VIEW_C64_DEL:  build_c64_del_model(ctrl, &model, ctrl->lang); break;
-            case VIEW_DIAG:     build_diag_model(ctrl, &model, &snap, ctrl->lang); break;
-            case VIEW_SQ:       build_sq_model(&model, &snap, ctrl->lang); break;
+            case VIEW_C64:      build_c64_model(model, snap, ctrl->lang); break;
+            case VIEW_C64_DEL:  build_c64_del_model(ctrl, model, ctrl->lang); break;
+            case VIEW_DIAG:     build_diag_model(ctrl, model, snap, ctrl->lang); break;
+            case VIEW_SQ:       build_sq_model(model, snap, ctrl->lang); break;
             case VIEW_AF_OPT:
-            case VIEW_AF_MORE:  build_af_model(&model, ctrl->current_page, &snap, ctrl->lang); break;
-            case VIEW_FACEPRIO: build_faceprio_config_model(&model, &snap, ctrl->lang); break;
+            case VIEW_AF_MORE:  build_af_model(model, ctrl->current_page, snap, ctrl->lang); break;
+            case VIEW_FACEPRIO: build_faceprio_config_model(model, snap, ctrl->lang); break;
             default: return -2;
         }
     }
 
-    z8ui_page_view_sync(&ctrl->view, &model);
+    z8ui_page_view_sync(&ctrl->view, model);
     if (ctrl->current_page < Z8UI_VIEW_COUNT &&
         ctrl->focus_memory[ctrl->current_page] < ctrl->view.row_count) {
         z8ui_page_view_set_focus(&ctrl->view, ctrl->focus_memory[ctrl->current_page]);
@@ -738,11 +738,11 @@ int z8ui_menu_controller_input(z8ui_menu_controller_t *ctrl,
     }
 
     if (act.kind == Z8UI_ACTION_ACTIVATE && act.row_index < ctrl->view.row_count) {
-        ExtSnapshot snap;
-        uint8_t *sraw = (uint8_t *)&snap;
-        for (size_t i = 0; i < sizeof(snap); ++i) sraw[i] = 0u;
-        ctrl->read_snapshot(ctrl->user_data, &snap);
-        if (snap.safe_bypass) {
+        ExtSnapshot *snap = &ctrl->scratch_snap;
+        uint8_t *sraw = (uint8_t *)snap;
+        for (size_t i = 0; i < sizeof(*snap); ++i) sraw[i] = 0u;
+        ctrl->read_snapshot(ctrl->user_data, snap);
+        if (snap->safe_bypass) {
             ctrl->bypass_active = 1u;
             return 1;
         }
@@ -751,10 +751,10 @@ int z8ui_menu_controller_input(z8ui_menu_controller_t *ctrl,
         if (page) {
             uint8_t table_idx = ctrl->shown[act.row_index];
             if (table_idx < page->count) {
-                res = z8ui_press(&page->rows[table_idx], &snap);
+                res = z8ui_press(&page->rows[table_idx], snap);
             }
         } else {
-            res = press_legacy_config(ctrl, act.row_id, &snap);
+            res = press_legacy_config(ctrl, act.row_id, snap);
         }
 
         if (res == Z8UI_LEAVE) {

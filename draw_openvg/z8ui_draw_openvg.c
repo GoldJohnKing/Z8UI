@@ -127,6 +127,23 @@ static void set_paint_rgba(const z8ui_vg_ops_t *vg, uint32_t paint,
     vg->vgSetPaint(paint, paint_mode);
 }
 
+static uint32_t pack_sabgr8888(lv_color_t color, uint8_t opa)
+{
+    return ((uint32_t)opa << 24) | ((uint32_t)color.blue << 16) |
+           ((uint32_t)color.green << 8) | (uint32_t)color.red;
+}
+
+static void prepare_normal_image_state(z8ui_vg_draw_unit_t *u)
+{
+    const z8ui_vg_ops_t *vg = u->vg;
+    static const uint32_t k_normal_paint[4] = { 0u, 0u, 0u, Z8UI_VG_F32_ONE };
+    vg->vgSeti(Z8UI_VG_IMAGE_MODE, Z8UI_VG_DRAW_IMAGE_NORMAL);
+    vg->vgSetParameterfv(u->fill_paint, Z8UI_VG_PAINT_COLOR, 4, k_normal_paint);
+    vg->vgSetPaint(u->fill_paint, Z8UI_VG_FILL_PATH);
+}
+
+static uint32_t get_solid_rgba_vg_image(z8ui_vg_draw_unit_t *u, lv_color_t color, uint8_t opa);
+
 /* Compute clipped LVGL area intersected with viewport. Returns 0 if empty. */
 static int compute_clip(const z8ui_vg_draw_unit_t *u, const lv_area_t *clip_in,
                         lv_area_t *clip_out)
@@ -152,6 +169,14 @@ static int compute_clip(const z8ui_vg_draw_unit_t *u, const lv_area_t *clip_in,
 static void apply_hardware_scissor(const z8ui_vg_draw_unit_t *u, const lv_area_t *clip)
 {
     const z8ui_vg_ops_t *vg = u->vg;
+#if !defined(__STDC_HOSTED__) || (__STDC_HOSTED__ == 0)
+    /* Nikon's EXPEED 7 OpenVG driver sets bit 0x200 in context flags on any
+     * sub-surface scissor rect, dropping 47/c0 from 0x10004 to 0x00004. Keep
+     * VG_SCISSORING disabled on EL1 and clamp axis-aligned geometry in software. */
+    (void)clip;
+    vg->vgSeti(Z8UI_VG_SCISSORING, 0);
+    return;
+#endif
     if (!vg->vgSetiv) {
         return;
     }
@@ -255,21 +280,15 @@ static void draw_fill_area(z8ui_vg_draw_unit_t *u,
     int32_t y2 = area->y2;
     int32_t radius = dsc->radius;
 
-    /* When hardware scissor is unavailable, clamp axis-aligned fills directly. */
-    if (!u->vg->vgSetiv) {
-        if (x1 < clip->x1) x1 = clip->x1;
-        if (y1 < clip->y1) y1 = clip->y1;
-        if (x2 > clip->x2) x2 = clip->x2;
-        if (y2 > clip->y2) y2 = clip->y2;
-        if (x1 > x2 || y1 > y2) {
-            return;
-        }
-    } else {
-        if (x1 > clip->x2 || x2 < clip->x1 || y1 > clip->y2 || y2 < clip->y1) {
-            return;
-        }
-        apply_hardware_scissor(u, clip);
+    /* Clamp axis-aligned fills to clip so clipping is exact even with VG_SCISSORING=0. */
+    if (x1 < clip->x1) x1 = clip->x1;
+    if (y1 < clip->y1) y1 = clip->y1;
+    if (x2 > clip->x2) x2 = clip->x2;
+    if (y2 > clip->y2) y2 = clip->y2;
+    if (x1 > x2 || y1 > y2) {
+        return;
     }
+    apply_hardware_scissor(u, clip);
 
     int32_t left = u->vp_x + x1;
     int32_t right = u->vp_x + x2 + 1;
@@ -284,9 +303,48 @@ static void draw_fill_area(z8ui_vg_draw_unit_t *u,
     int32_t r = (radius == LV_RADIUS_CIRCLE) ? ((w < h ? w : h) / 2) : radius;
     if (r < 0) r = 0;
 
-    build_rrect_path_half(u, left * 2, bottom * 2, right * 2, top * 2, r * 2);
-    set_paint_rgba(u->vg, u->fill_paint, dsc->color, opa, Z8UI_VG_FILL_PATH);
-    u->vg->vgDrawPath(u->scratch_path, Z8UI_VG_FILL_PATH);
+    /* Use cached 1x1 RGBA8888 VGImage + VG_DRAW_IMAGE_NORMAL (Nikon's native
+     * YYUV+A menu compositing path: 47/c0=0x10004, 47/c1=255, full SRC_OVER). */
+    uint32_t solid_h = (u->vg->vgDrawImage && u->vg->vgLoadMatrix)
+        ? get_solid_rgba_vg_image(u, dsc->color, opa) : 0u;
+    if (solid_h) {
+        const z8ui_vg_ops_t *vg = u->vg;
+        int32_t max_r = (w < h ? w : h) / 2;
+        if (r > max_r) r = max_r;
+        vg->vgSeti(Z8UI_VG_MATRIX_MODE, Z8UI_VG_MATRIX_IMAGE);
+        prepare_normal_image_state(u);
+        if (r >= 2 && w > r * 2 && h > r * 2) {
+            int32_t ins = (r > 3) ? (r / 2) : 1;
+            int32_t strips[3][4] = {
+                { left + ins, top - ins,    w - ins * 2, ins },
+                { left,       bottom + ins, w,           h - ins * 2 },
+                { left + ins, bottom,       w - ins * 2, ins },
+            };
+            for (int32_t si = 0; si < 3; ++si) {
+                if (strips[si][2] <= 0 || strips[si][3] <= 0) continue;
+                uint32_t mtx[9] = {
+                    z8ui_i32_to_f32(strips[si][2]), 0u, 0u,
+                    0u, z8ui_i32_to_f32(strips[si][3]), 0u,
+                    z8ui_i32_to_f32(strips[si][0]), z8ui_i32_to_f32(strips[si][1]), Z8UI_VG_F32_ONE,
+                };
+                vg->vgLoadMatrix(mtx);
+                vg->vgDrawImage(solid_h);
+            }
+        } else {
+            uint32_t mtx[9] = {
+                z8ui_i32_to_f32(w), 0u, 0u,
+                0u, z8ui_i32_to_f32(h), 0u,
+                z8ui_i32_to_f32(left), z8ui_i32_to_f32(bottom), Z8UI_VG_F32_ONE,
+            };
+            vg->vgLoadMatrix(mtx);
+            vg->vgDrawImage(solid_h);
+        }
+        vg->vgSeti(Z8UI_VG_MATRIX_MODE, Z8UI_VG_MATRIX_PATH);
+    } else {
+        build_rrect_path_half(u, left * 2, bottom * 2, right * 2, top * 2, r * 2);
+        set_paint_rgba(u->vg, u->fill_paint, dsc->color, opa, Z8UI_VG_FILL_PATH);
+        u->vg->vgDrawPath(u->scratch_path, Z8UI_VG_FILL_PATH);
+    }
     ++u->stats.fill_tasks;
     record_vg_error(u);
 }
@@ -323,61 +381,54 @@ static void draw_border_area(z8ui_vg_draw_unit_t *u,
     if (bw * 2 > h) bw = h / 2;
     if (bw <= 0) bw = 1;
 
-    uint32_t bw_f32 = z8ui_i32_to_f32(bw);
-    u->vg->vgSetfv(Z8UI_VG_STROKE_LINE_WIDTH, 1, &bw_f32);
-    u->vg->vgSeti(Z8UI_VG_STROKE_CAP_STYLE, Z8UI_VG_CAP_BUTT);
-    u->vg->vgSeti(Z8UI_VG_STROKE_JOIN_STYLE, Z8UI_VG_JOIN_MITER);
-    set_paint_rgba(u->vg, u->stroke_paint, dsc->color, opa, Z8UI_VG_STROKE_PATH);
+    uint32_t solid_h = (u->vg->vgDrawImage && u->vg->vgLoadMatrix)
+        ? get_solid_rgba_vg_image(u, dsc->color, opa) : 0u;
+    if (solid_h) {
+        const z8ui_vg_ops_t *vg = u->vg;
+        int32_t edges[4][4];
+        int32_t ne = 0;
+        if (dsc->side & LV_BORDER_SIDE_TOP) {
+            edges[ne][0] = left; edges[ne][1] = top - bw; edges[ne][2] = w; edges[ne][3] = bw; ++ne;
+        }
+        if (dsc->side & LV_BORDER_SIDE_BOTTOM) {
+            edges[ne][0] = left; edges[ne][1] = bottom; edges[ne][2] = w; edges[ne][3] = bw; ++ne;
+        }
+        if (dsc->side & LV_BORDER_SIDE_LEFT) {
+            edges[ne][0] = left; edges[ne][1] = bottom; edges[ne][2] = bw; edges[ne][3] = h; ++ne;
+        }
+        if (dsc->side & LV_BORDER_SIDE_RIGHT) {
+            edges[ne][0] = right - bw; edges[ne][1] = bottom; edges[ne][2] = bw; edges[ne][3] = h; ++ne;
+        }
+        if (ne > 0) {
+            vg->vgSeti(Z8UI_VG_MATRIX_MODE, Z8UI_VG_MATRIX_IMAGE);
+            prepare_normal_image_state(u);
+            for (int32_t ei = 0; ei < ne; ++ei) {
+                uint32_t mtx[9] = {
+                    z8ui_i32_to_f32(edges[ei][2]), 0u, 0u,
+                    0u, z8ui_i32_to_f32(edges[ei][3]), 0u,
+                    z8ui_i32_to_f32(edges[ei][0]), z8ui_i32_to_f32(edges[ei][1]), Z8UI_VG_F32_ONE,
+                };
+                vg->vgLoadMatrix(mtx);
+                vg->vgDrawImage(solid_h);
+            }
+            vg->vgSeti(Z8UI_VG_MATRIX_MODE, Z8UI_VG_MATRIX_PATH);
+        }
+    } else {
+        uint32_t bw_f32 = z8ui_i32_to_f32(bw);
+        u->vg->vgSetfv(Z8UI_VG_STROKE_LINE_WIDTH, 1, &bw_f32);
+        u->vg->vgSeti(Z8UI_VG_STROKE_CAP_STYLE, Z8UI_VG_CAP_BUTT);
+        u->vg->vgSeti(Z8UI_VG_STROKE_JOIN_STYLE, Z8UI_VG_JOIN_MITER);
+        set_paint_rgba(u->vg, u->stroke_paint, dsc->color, opa, Z8UI_VG_STROKE_PATH);
 
-    /* Inset stroke centerline by bw/2 (exact in half-pixel units). */
-    int32_t l2 = left * 2 + bw;
-    int32_t r2 = right * 2 - bw;
-    int32_t b2 = bottom * 2 + bw;
-    int32_t t2 = top * 2 - bw;
-
-    if ((dsc->side & LV_BORDER_SIDE_FULL) == LV_BORDER_SIDE_FULL) {
+        int32_t l2 = left * 2 + bw;
+        int32_t r2 = right * 2 - bw;
+        int32_t b2 = bottom * 2 + bw;
+        int32_t t2 = top * 2 - bw;
         int32_t rad = (dsc->radius == LV_RADIUS_CIRCLE) ? ((w < h ? w : h) / 2) : dsc->radius;
         int32_t rad2 = rad * 2 - bw;
         if (rad2 < 0) rad2 = 0;
         build_rrect_path_half(u, l2, b2, r2, t2, rad2);
         u->vg->vgDrawPath(u->scratch_path, Z8UI_VG_STROKE_PATH);
-    } else {
-        uint8_t segs[8];
-        uint32_t coords[16];
-        int32_t ns = 0, nc = 0;
-        if (dsc->side & LV_BORDER_SIDE_TOP) {
-            segs[ns++] = Z8UI_VG_MOVE_TO_ABS;
-            coords[nc++] = z8ui_half_i32_to_f32(left * 2);
-            coords[nc++] = z8ui_half_i32_to_f32(t2);
-            segs[ns++] = Z8UI_VG_HLINE_TO_ABS;
-            coords[nc++] = z8ui_half_i32_to_f32(right * 2);
-        }
-        if (dsc->side & LV_BORDER_SIDE_BOTTOM) {
-            segs[ns++] = Z8UI_VG_MOVE_TO_ABS;
-            coords[nc++] = z8ui_half_i32_to_f32(left * 2);
-            coords[nc++] = z8ui_half_i32_to_f32(b2);
-            segs[ns++] = Z8UI_VG_HLINE_TO_ABS;
-            coords[nc++] = z8ui_half_i32_to_f32(right * 2);
-        }
-        if (dsc->side & LV_BORDER_SIDE_LEFT) {
-            segs[ns++] = Z8UI_VG_MOVE_TO_ABS;
-            coords[nc++] = z8ui_half_i32_to_f32(l2);
-            coords[nc++] = z8ui_half_i32_to_f32(bottom * 2);
-            segs[ns++] = Z8UI_VG_VLINE_TO_ABS;
-            coords[nc++] = z8ui_half_i32_to_f32(top * 2);
-        }
-        if (dsc->side & LV_BORDER_SIDE_RIGHT) {
-            segs[ns++] = Z8UI_VG_MOVE_TO_ABS;
-            coords[nc++] = z8ui_half_i32_to_f32(r2);
-            coords[nc++] = z8ui_half_i32_to_f32(bottom * 2);
-            segs[ns++] = Z8UI_VG_VLINE_TO_ABS;
-            coords[nc++] = z8ui_half_i32_to_f32(top * 2);
-        }
-        if (ns > 0) {
-            u->vg->vgClearPath(u->scratch_path, 0xFFFu);
-            u->vg->vgAppendPathData(u->scratch_path, ns, segs, coords);
-            u->vg->vgDrawPath(u->scratch_path, Z8UI_VG_STROKE_PATH);
-        }
     }
     ++u->stats.border_tasks;
     record_vg_error(u);
@@ -436,6 +487,7 @@ static z8ui_vg_img_slot_t *cache_lookup(z8ui_vg_draw_unit_t *u,
                                         uint8_t kind,
                                         const void *key_ptr,
                                         uint32_t key_id,
+                                        uint32_t tint_rgba,
                                         uint16_t w,
                                         uint16_t h,
                                         uint8_t format)
@@ -443,8 +495,8 @@ static z8ui_vg_img_slot_t *cache_lookup(z8ui_vg_draw_unit_t *u,
     for (uint32_t i = 0u; i < Z8UI_VG_IMG_CACHE_SLOTS; ++i) {
         z8ui_vg_img_slot_t *s = &u->img_cache[i];
         if (s->used && s->kind == kind && s->key_ptr == key_ptr &&
-            s->key_id == key_id && s->width == w && s->height == h &&
-            s->format == format) {
+            s->key_id == key_id && s->tint_rgba == tint_rgba &&
+            s->width == w && s->height == h && s->format == format) {
             s->last_use = ++u->cache_tick;
             ++u->stats.cache_hits;
             return s;
@@ -473,19 +525,55 @@ static z8ui_vg_img_slot_t *cache_alloc_slot(z8ui_vg_draw_unit_t *u)
     return victim;
 }
 
-static uint32_t upload_a8_as_white_vg_image(z8ui_vg_draw_unit_t *u,
-                                            const uint8_t *alpha_src,
-                                            uint32_t stride,
-                                            uint16_t w,
-                                            uint16_t h)
+static uint32_t get_solid_rgba_vg_image(z8ui_vg_draw_unit_t *u, lv_color_t color, uint8_t opa)
 {
     const z8ui_vg_ops_t *vg = u->vg;
-    uint32_t handle = vg->vgCreateImage(Z8UI_VG_FMT_SABGR_8888, (int32_t)w, (int32_t)h,
-                                        Z8UI_VG_IMG_QUALITY_FASTER);
+    if (!vg || !vg->vgCreateImage || !vg->vgImageSubData) {
+        return 0u;
+    }
+    uint32_t rgba = pack_sabgr8888(color, opa);
+    z8ui_vg_img_slot_t *slot = cache_lookup(u, 3u, NULL, rgba, rgba, 1u, 1u, LV_COLOR_FORMAT_ARGB8888);
+    if (slot) {
+        return slot->handle;
+    }
+    ++u->stats.cache_misses;
+    uint32_t handle = vg->vgCreateImage(Z8UI_VG_FMT_SABGR_8888, 1, 1, Z8UI_VG_IMG_QUALITY_NONAA);
     if (!handle) {
         record_vg_error(u);
         return 0u;
     }
+    vg->vgImageSubData(handle, &rgba, 4, Z8UI_VG_FMT_SABGR_8888, 0, 0, 1, 1);
+    record_vg_error(u);
+    slot = cache_alloc_slot(u);
+    slot->handle = handle;
+    slot->key_ptr = NULL;
+    slot->key_id = rgba;
+    slot->tint_rgba = rgba;
+    slot->width = 1u;
+    slot->height = 1u;
+    slot->kind = 3u;
+    slot->format = LV_COLOR_FORMAT_ARGB8888;
+    slot->used = 1u;
+    slot->last_use = ++u->cache_tick;
+    return handle;
+}
+
+static uint32_t upload_a8_as_tinted_vg_image(z8ui_vg_draw_unit_t *u,
+                                             const uint8_t *alpha_src,
+                                             uint32_t stride,
+                                             uint16_t w,
+                                             uint16_t h,
+                                             lv_color_t color,
+                                             uint8_t opa)
+{
+    const z8ui_vg_ops_t *vg = u->vg;
+    uint32_t handle = vg->vgCreateImage(Z8UI_VG_FMT_SABGR_8888, (int32_t)w, (int32_t)h,
+                                        Z8UI_VG_IMG_QUALITY_NONAA);
+    if (!handle) {
+        record_vg_error(u);
+        return 0u;
+    }
+    uint32_t rgb = ((uint32_t)color.blue << 16) | ((uint32_t)color.green << 8) | (uint32_t)color.red;
     uint32_t row_buf[128];
     for (uint16_t y = 0u; y < h; ++y) {
         const uint8_t *src_row = alpha_src + (uint32_t)y * stride;
@@ -495,9 +583,8 @@ static uint32_t upload_a8_as_white_vg_image(z8ui_vg_draw_unit_t *u,
             uint16_t chunk = w - x;
             if (chunk > 128u) chunk = 128u;
             for (uint16_t k = 0u; k < chunk; ++k) {
-                uint32_t a = src_row[x + k];
-                /* VG_sABGR_8888 little-endian: [R=255, G=255, B=255, A=a]. */
-                row_buf[k] = (a << 24) | 0x00FFFFFFu;
+                uint32_t a = ((uint32_t)src_row[x + k] * (uint32_t)opa + 127u) / 255u;
+                row_buf[k] = (a << 24) | rgb;
             }
             vg->vgImageSubData(handle, row_buf, (int32_t)(chunk * 4u),
                                Z8UI_VG_FMT_SABGR_8888, (int32_t)x, dst_y,
@@ -518,7 +605,7 @@ static uint32_t upload_rgba_vg_image(z8ui_vg_draw_unit_t *u,
 {
     const z8ui_vg_ops_t *vg = u->vg;
     uint32_t handle = vg->vgCreateImage(Z8UI_VG_FMT_SABGR_8888, (int32_t)w, (int32_t)h,
-                                        Z8UI_VG_IMG_QUALITY_FASTER);
+                                        Z8UI_VG_IMG_QUALITY_NONAA);
     if (!handle) {
         record_vg_error(u);
         return 0u;
@@ -570,13 +657,11 @@ static void draw_vg_image_transformed(z8ui_vg_draw_unit_t *u,
         z8ui_i32_to_f32(dst_x), z8ui_i32_to_f32(dst_y_bot), Z8UI_VG_F32_ONE,
     };
     vg->vgSeti(Z8UI_VG_MATRIX_MODE, Z8UI_VG_MATRIX_IMAGE);
+    (void)multiply;
+    (void)tint;
+    (void)opa;
     vg->vgLoadMatrix(mtx);
-    if (multiply) {
-        vg->vgSeti(Z8UI_VG_IMAGE_MODE, Z8UI_VG_DRAW_IMAGE_MULTIPLY);
-        set_paint_rgba(vg, u->fill_paint, tint, opa, Z8UI_VG_FILL_PATH);
-    } else {
-        vg->vgSeti(Z8UI_VG_IMAGE_MODE, Z8UI_VG_DRAW_IMAGE_NORMAL);
-    }
+    prepare_normal_image_state(u);
     vg->vgDrawImage(handle);
     vg->vgSeti(Z8UI_VG_MATRIX_MODE, Z8UI_VG_MATRIX_PATH);
     record_vg_error(u);
@@ -628,7 +713,8 @@ static void draw_glyph_cb(lv_draw_task_t *t,
         return;
     }
 
-    z8ui_vg_img_slot_t *slot = cache_lookup(u, 1u, g->resolved_font, g->gid.index,
+    uint32_t tint_rgba = pack_sabgr8888(glyph_draw_dsc->color, opa);
+    z8ui_vg_img_slot_t *slot = cache_lookup(u, 1u, g->resolved_font, g->gid.index, tint_rgba,
                                             g->box_w, g->box_h, LV_COLOR_FORMAT_A8);
     if (!slot) {
         ++u->stats.cache_misses;
@@ -638,8 +724,9 @@ static void draw_glyph_cb(lv_draw_task_t *t,
         if (!bmp || !bmp->data) {
             return;
         }
-        uint32_t handle = upload_a8_as_white_vg_image(u, bmp->data, bmp->header.stride,
-                                                      g->box_w, g->box_h);
+        uint32_t handle = upload_a8_as_tinted_vg_image(u, bmp->data, bmp->header.stride,
+                                                       g->box_w, g->box_h,
+                                                       glyph_draw_dsc->color, opa);
         if (!handle) {
             return;
         }
@@ -647,6 +734,7 @@ static void draw_glyph_cb(lv_draw_task_t *t,
         slot->handle = handle;
         slot->key_ptr = g->resolved_font;
         slot->key_id = g->gid.index;
+        slot->tint_rgba = tint_rgba;
         slot->width = g->box_w;
         slot->height = g->box_h;
         slot->kind = 1u;
@@ -734,12 +822,14 @@ static void draw_image_task(z8ui_vg_draw_unit_t *u,
         stride = (cf == LV_COLOR_FORMAT_A8) ? (uint32_t)w : (uint32_t)w * 4u;
     }
 
+    lv_color_t a8_tint = (cf == LV_COLOR_FORMAT_A8) ? dsc->recolor : lv_color_make(255, 255, 255);
+    uint32_t tint_key = (cf == LV_COLOR_FORMAT_A8) ? pack_sabgr8888(a8_tint, opa) : 0u;
     uint32_t key_id = ((uint32_t)w << 16) | (uint32_t)h;
-    z8ui_vg_img_slot_t *slot = cache_lookup(u, 2u, img->data, key_id, w, h, cf);
+    z8ui_vg_img_slot_t *slot = cache_lookup(u, 2u, img->data, key_id, tint_key, w, h, cf);
     if (!slot) {
         ++u->stats.cache_misses;
         uint32_t handle = (cf == LV_COLOR_FORMAT_A8)
-            ? upload_a8_as_white_vg_image(u, img->data, stride, w, h)
+            ? upload_a8_as_tinted_vg_image(u, img->data, stride, w, h, a8_tint, opa)
             : upload_rgba_vg_image(u, img->data, stride, w, h, cf);
         if (!handle) {
             return;
@@ -748,6 +838,7 @@ static void draw_image_task(z8ui_vg_draw_unit_t *u,
         slot->handle = handle;
         slot->key_ptr = img->data;
         slot->key_id = key_id;
+        slot->tint_rgba = tint_key;
         slot->width = w;
         slot->height = h;
         slot->kind = 2u;

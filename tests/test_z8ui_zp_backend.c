@@ -306,7 +306,7 @@ int main(void)
     assert(bctx->ui.flush_count == 1u);
     assert(g_surface.draw_calls == 1u);
     assert(g_mutex_depth == 0u && g_gfx_depth == 0u);
-    assert(g_mock_vg.total_draw_path > 0u);
+    assert(g_mock_vg.total_draw_image > 0u);
     assert(g_mock_vg.total_draw_image > 0u);
     assert(g_mock_vg.fill_paint == before.fill_paint);
     assert(g_mock_vg.stroke_paint == before.stroke_paint);

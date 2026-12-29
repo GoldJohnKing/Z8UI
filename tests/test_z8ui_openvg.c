@@ -150,38 +150,29 @@ static void run_scene_suite(int enable_scissor_iv)
     /* Verify at least one rounded-rect fill emitted VG_SCCWARC_TO_ABS segments
      * and that Y-flip mapped LVGL top-left (y=30..110 inside vp_y=20, surf_h=520)
      * to OpenVG bottom=390, top=470. */
-    int saw_rounded_arc = 0;
+    int saw_fill_image = 0;
     int saw_line_round_cap = 0;
-    int saw_multiply_glyph = 0;
+    int saw_normal_image = 0;
     int saw_scissor = 0;
     for (uint32_t i = 0u; i < vg_st.draw_count; ++i) {
         const mock_vg_draw_rec_t *r = &vg_st.draws[i];
-        if (r->kind == 1u && (r->paint_modes & Z8UI_VG_FILL_PATH)) {
-            for (int32_t s = 0; s < r->num_segs; ++s) {
-                if (r->segs[s] == Z8UI_VG_SCCWARC_TO_ABS) {
-                    /* LVGL insets opaque-bordered fill by 1px: x1=41 (left+r=63), y2=108 (bottom=391). */
-                    if (fabsf(bits_to_f32(r->coords_f32[0]) - 63.0f) < 0.01f &&
-                        fabsf(bits_to_f32(r->coords_f32[1]) - 391.0f) < 0.01f) {
-                        saw_rounded_arc = 1;
-                    }
-                    break;
-                }
+        if (r->kind == 2u && r->image_mode == Z8UI_VG_DRAW_IMAGE_NORMAL) {
+            saw_normal_image = 1;
+            if (fabsf(bits_to_f32(r->image_mtx_f32[7]) - 391.0f) < 0.01f) {
+                saw_fill_image = 1;
             }
         }
         if (r->kind == 1u && (r->paint_modes & Z8UI_VG_STROKE_PATH) &&
             r->stroke_cap == Z8UI_VG_CAP_ROUND) {
             saw_line_round_cap = 1;
         }
-        if (r->kind == 2u && r->image_mode == Z8UI_VG_DRAW_IMAGE_MULTIPLY) {
-            saw_multiply_glyph = 1;
-        }
         if (r->scissoring == 1) {
             saw_scissor = 1;
         }
     }
-    assert(saw_rounded_arc == 1);
+    assert(saw_fill_image == 1);
     assert(saw_line_round_cap == 1);
-    assert(saw_multiply_glyph == 1);
+    assert(saw_normal_image == 1);
     assert(saw_scissor == (enable_scissor_iv ? 1 : 0));
 
     /* Clean frame: second paint() with no dirty areas MUST emit zero VG calls. */
@@ -274,13 +265,18 @@ static void test_font_provider_and_lru_eviction(void)
     lv_label_set_text(cjk_lbl, "\xE4\xB8\xAD"); /* UTF-8 U+4E2D */
     lv_obj_set_pos(cjk_lbl, 10, 10);
 
-    /* Render > 64 distinct ASCII glyphs to exercise LRU cache eviction cleanly. */
-    lv_obj_t *many_lbl = lv_label_create(scr);
-    lv_label_set_text(many_lbl,
-        "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        "[\\]^_`abcdefghijklmnopqrstuvwxyz");
-    lv_obj_set_width(many_lbl, 600);
-    lv_obj_set_pos(many_lbl, 10, 40);
+    /* Render > Z8UI_VG_IMG_CACHE_SLOTS (192) distinct (glyph, color) entries
+     * across 3 tinted labels to exercise LRU cache eviction cleanly. */
+    const uint32_t palette[3] = { 0xFFFFFFu, 0xF0B429u, 0x7CC4FAu };
+    for (int ci = 0; ci < 3; ++ci) {
+        lv_obj_t *many_lbl = lv_label_create(scr);
+        lv_obj_set_style_text_color(many_lbl, lv_color_hex(palette[ci]), 0);
+        lv_label_set_text(many_lbl,
+            "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            "[\\]^_`abcdefghijklmnopqrstuvwxyz");
+        lv_obj_set_width(many_lbl, 600);
+        lv_obj_set_pos(many_lbl, 10, 40 + ci * 90);
+    }
 
     assert(z8ui_paint(ctx, &ops, 0, 0, 640, 480, 480) == 0);
     assert(prov_calls > 0u);

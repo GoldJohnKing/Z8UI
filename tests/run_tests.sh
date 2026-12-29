@@ -71,7 +71,9 @@ for src in "${LVGL_SRCS[@]}" "$ROOT/port/z8ui_font.c" "$ROOT/port/z8ui_port.c" "
   obj="$work/host_objs/${rel//\//_}.o"
   extra=()
   if [[ "$rel" == lvgl/* ]]; then
-    extra+=(-fno-sanitize=function)
+    if "$HOST_CC" --version 2>/dev/null | grep -qi clang; then
+      extra+=(-fno-sanitize=function)
+    fi
   fi
   "$HOST_CC" "${HOST_CFLAGS[@]}" "${extra[@]}" -c "$src" -o "$obj" &
   HOST_PIDS+=($!)

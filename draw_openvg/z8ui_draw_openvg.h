@@ -10,15 +10,16 @@
 #include "z8ui_vg_ops.h"
 
 #define Z8UI_DRAW_UNIT_ID_OPENVG 10u
-#define Z8UI_VG_IMG_CACHE_SLOTS  64u
+#define Z8UI_VG_IMG_CACHE_SLOTS  192u
 
 typedef struct {
     uint32_t handle;
     const void *key_ptr;
     uint32_t key_id;
+    uint32_t tint_rgba;
     uint16_t width;
     uint16_t height;
-    uint8_t kind;     /* 1 = glyph A8, 2 = image */
+    uint8_t kind;     /* 1 = tinted glyph RGBA, 2 = image, 3 = 1x1 solid RGBA */
     uint8_t format;   /* lv_color_format_t */
     uint8_t used;
     uint8_t _pad;

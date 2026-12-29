@@ -54,6 +54,10 @@ typedef struct {
     uint8_t exited;
     uint8_t bypass_active;
     uint8_t non_config_requested;
+    /* Heap-backed scratch buffers so EL1 GUI tasks (8-16 KiB stack) never
+     * allocate z8ui_page_model_t (~15 KiB) or ExtSnapshot (~864 B) on stack. */
+    ExtSnapshot scratch_snap;
+    z8ui_page_model_t scratch_model;
 } z8ui_menu_controller_t;
 
 int z8ui_menu_controller_init(z8ui_menu_controller_t *ctrl,

@@ -308,7 +308,7 @@ int main(void)
     assert(tbl->host_open(host, &g_page, &lcd, VIEW_LUT, 1u, read_cam_snapshot, &g_cam) == FX_OK);
     assert(host->attached == 1u && host->ctrl_ready == 1u);
     assert(g_surface.draw_calls >= 1u);
-    assert(g_mock_vg.total_draw_path > 0u);
+    assert(g_mock_vg.total_draw_image > 0u);
     assert(g_mock_vg.invalid_handle_errs == 0u);
     assert(g_mutex_depth == 0u && g_gfx_depth == 0u);
 

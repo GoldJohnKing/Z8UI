@@ -113,10 +113,10 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
     if (!z8ui_view_is_config(initial_view)) {
         return FX_EMPTY;
     }
-    ExtSnapshot snap;
-    z8ui_entry_zero(&snap, sizeof(snap));
-    read_snapshot(user_data, &snap);
-    if (snap.safe_bypass) {
+    ExtSnapshot *snap = &host->controller.scratch_snap;
+    z8ui_entry_zero(snap, sizeof(*snap));
+    read_snapshot(user_data, snap);
+    if (snap->safe_bypass) {
         return FX_EMPTY;
     }
 
