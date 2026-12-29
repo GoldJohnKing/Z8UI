@@ -26,6 +26,11 @@ Build with the LVGL direct-paint backend:
 python3 build.py --stock Z_8_0311.bin --output-dir out-lvgl --ui-backend lvgl --with-z8ui /path/to/Z8UI --main-only --skip-fontzh
 ```
 
-## ROM Bank Placement Status
+## Temporary Local ROM Bank
 
-Final ROM bank placement of `z8ui_lvgl.bin` inside `Z_8_NNNN.bin` waits on upstream automatic bank allocation (Issue #14). Until Issue #14 lands, `--ui-backend lvgl` produces the direct-paint `main.main` firmware plus the Stage-1-linked `z8ui_lvgl.elf` and `z8ui_lvgl.bin` artifacts in the output directory, and records their sizes and SHA-256 digests in the build receipt.
+Before upstream Issue #14 (automatic ROM bank allocation) lands, `--ui-backend lvgl` allocates a temporary local RX ROM bank `z8ui_lvgl` at `0x40A80000..0x40AC0000` (256 KiB) and injects `z8ui_lvgl.bin` directly into `main.main` and `Z_8_0471.bin`:
+
+1. `0x40A80000..0x40AC0000` is a contiguous zero cave in stock `Z_8_0311.bin`, strictly below Nikon's stock RX loader limit (`0x40B8A000`).
+2. It does not overlap any `z8-extended` core or module bank, CJK font bank, `compat/spaf`, or `hs-rate`.
+3. The read-only entry table `z8ui_entry_table` (`.z8ui.entry`, magic `"Z8UI"`) sits at `0x40A80000`.
+4. Combining `--ui-backend lvgl` with `--with-nfp` is rejected until Issue #14 lands because `0x40A80000..0x40AF2C00` overlaps NFP `STRING_TABLES`.
