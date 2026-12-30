@@ -135,24 +135,33 @@ static FxResult host_on_update(void *user_data, z8ui_context_t *ui,
     return (rc == 0) ? FX_OK : FX_IO;
 }
 
-static FxResult host_detach_internal(z8ui_overlay_host_t *host)
+static FxResult host_detach_internal(z8ui_overlay_host_t *host, uint8_t quiet)
 {
     if (!host->attached) {
         return FX_OK;
     }
+    if (quiet) {
+        host->native.display.exact_colors |= 2u;
+    }
     /* Release cached OpenVG handles inside a valid paint() callback (under GUI+VG locks)
      * before detaching. If a frame is currently in flight, propagate FX_BUSY immediately. */
-    if (host->native.display.attached && host->page) {
+    if (host->native.display.attached && host->page && !host->native.defer_armed) {
         host->backend.release_vg_pending = 1u;
         FxResult prc = zp_native_present(&host->native, host->page, &host->session,
                                          &host->view, zp_clock_ms());
         host->backend.release_vg_pending = 0u;
         if (prc == FX_BUSY) {
+            if (quiet) {
+                host->native.display.exact_colors &= ~2u;
+            }
             return FX_BUSY;
         }
     }
     FxResult rc = zp_native_release(&host->native);
     if (rc != FX_OK) {
+        if (quiet) {
+            host->native.display.exact_colors &= ~2u;
+        }
         return rc; /* Caller retains host storage on FX_BUSY and retries. */
     }
     zp_close(&host->session);
@@ -203,7 +212,7 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
         host->face_active = 0u;
     }
     if (host->attached) {
-        FxResult drc = host_detach_internal(host);
+        FxResult drc = host_detach_internal(host, 0u);
         if (drc != FX_OK) {
             return drc;
         }
@@ -212,6 +221,9 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
     uint32_t prev_epoch = host->output_epoch;
     uint8_t saved_has_fonts = host->has_fonts;
     uint8_t saved_has_prov = host->has_provider;
+    uint8_t saved_defer_open = host->defer_open;
+    uint8_t saved_has_pfocus = host->has_pending_focus;
+    uint32_t saved_pfocus = host->pending_focus;
     z8ui_page_provider_t saved_prov = host->provider;
     z8ui_font_provider_t saved_provs[3];
     int32_t saved_lh[3], saved_bl[3];
@@ -223,6 +235,10 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
     z8ui_entry_zero(host, sizeof(*host));
     host->has_provider = saved_has_prov;
     host->provider = saved_prov;
+    if (saved_defer_open && saved_has_pfocus) {
+        host->has_pending_focus = 1u;
+        host->pending_focus = saved_pfocus;
+    }
     if (saved_has_fonts) {
         host->has_fonts = 1u;
         for (int i = 0; i < 3; ++i) {
@@ -279,6 +295,7 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
         return rc;
     }
     host->attached = 1u;
+    host->native.defer_present = saved_defer_open;
 
     rc = zp_native_present(&host->native, host->page, &host->session,
                            &host->view, zp_clock_ms());
@@ -293,7 +310,7 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
         int16_t vy = (out_cfg.viewport.y > 0 && out_cfg.viewport.y < (int16_t)dh) ? out_cfg.viewport.y : 0;
         uint16_t vw = (uint16_t)(dw - (uint16_t)vx);
         uint16_t vh = (uint16_t)(dh - (uint16_t)vy);
-        (void)host_detach_internal(host);
+        (void)host_detach_internal(host, 0u);
         out_cfg.epoch += 1u;
         out_cfg.width = dw;
         out_cfg.height = dh;
@@ -331,11 +348,16 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
             return rc;
         }
         host->attached = 1u;
+        host->native.defer_present = saved_defer_open;
+        if (saved_defer_open && saved_has_pfocus) {
+            host->has_pending_focus = 1u;
+            host->pending_focus = saved_pfocus;
+        }
         rc = zp_native_present(&host->native, host->page, &host->session,
                                &host->view, zp_clock_ms());
     }
     if (rc != FX_OK) {
-        (void)host_detach_internal(host);
+        (void)host_detach_internal(host, 0u);
         return rc;
     }
     return FX_OK;
@@ -368,7 +390,7 @@ FxResult z8ui_host_sync(z8ui_overlay_host_t *host)
         return FX_STATE;
     }
     if (!host->has_provider && !z8ui_view_is_config(host->controller.current_page)) {
-        FxResult drc = host_detach_internal(host);
+        FxResult drc = host_detach_internal(host, 0u);
         return (drc == FX_OK) ? FX_EMPTY : drc;
     }
     z8ui_backend_request_repaint(&host->backend, &host->native);
@@ -377,7 +399,7 @@ FxResult z8ui_host_sync(z8ui_overlay_host_t *host)
     if (rc == FX_EMPTY || host->controller.bypass_active ||
         host->controller.non_config_requested ||
         (!host->has_provider && !z8ui_view_is_config(host->controller.current_page))) {
-        FxResult drc = host_detach_internal(host);
+        FxResult drc = host_detach_internal(host, 0u);
         return (drc == FX_OK) ? FX_EMPTY : drc;
     }
     return rc;
@@ -395,7 +417,7 @@ FxResult z8ui_host_input_page(z8ui_overlay_host_t *host, const z8ui_page_input_t
     if (irc != 0 || host->controller.exited || host->controller.bypass_active ||
         host->controller.non_config_requested ||
         !z8ui_view_is_config(host->controller.current_page)) {
-        FxResult drc = host_detach_internal(host);
+        FxResult drc = host_detach_internal(host, 0u);
         return (drc == FX_OK) ? FX_EMPTY : drc;
     }
     z8ui_backend_request_repaint(&host->backend, &host->native);
@@ -414,7 +436,7 @@ FxResult z8ui_host_close(z8ui_overlay_host_t *host)
     if (!host) {
         return FX_ARGUMENT;
     }
-    return host_detach_internal(host);
+    return host_detach_internal(host, 1u);
 }
 
 FxResult z8ui_host_set_fonts(z8ui_overlay_host_t *host,
@@ -711,6 +733,29 @@ int z8ui_host_prepare_face_overlay(z8ui_overlay_host_t *host,
 #endif
 }
 
+static void z8ui_host_set_defer_open(z8ui_overlay_host_t *host,
+                                     uint8_t defer, uint32_t initial_focus)
+{
+    if (!host) {
+        return;
+    }
+    host->defer_open = defer ? 1u : 0u;
+    if (defer && initial_focus != UINT32_MAX) {
+        host->has_pending_focus = 1u;
+        host->pending_focus = initial_focus;
+    } else {
+        host->has_pending_focus = 0u;
+    }
+}
+
+static int z8ui_host_is_defer_pending(const z8ui_overlay_host_t *host)
+{
+    if (!host || !host->attached) {
+        return 0;
+    }
+    return (host->native.display.frames == 0u) ? 1 : 0;
+}
+
 #if defined(__ELF__)
 __attribute__((section(".z8ui.entry"), used))
 #endif
@@ -762,6 +807,8 @@ const z8ui_entry_table_t z8ui_entry_table = {
     .host_paint_face_overlay   = z8ui_host_paint_face_overlay,
     .host_release_face_overlay = z8ui_host_release_face_overlay,
     .host_prepare_face_overlay = z8ui_host_prepare_face_overlay,
+    .host_set_defer_open       = z8ui_host_set_defer_open,
+    .host_is_defer_pending     = z8ui_host_is_defer_pending,
 };
 
 #endif /* Z8_UI_DIRECT_PAINT */

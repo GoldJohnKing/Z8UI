@@ -89,7 +89,9 @@ static uint32_t stub_obj_dispatch(void *surf, void *a, void *b)
     (void)a; (void)b;
     return stub_gui_draw_body(surf, NULL);
 }
-static void stub_compositor_submit(void *a, uint32_t b, uint32_t c) { (void)a; (void)b; (void)c; }
+static uint32_t g_submit_calls;
+static uint32_t g_trans_clear_calls;
+static void stub_compositor_submit(void *a, uint32_t b, uint32_t c) { (void)a; (void)b; (void)c; ++g_submit_calls; }
 static uint32_t stub_list_count(void *l) { (void)l; return 0u; }
 static void *stub_list_begin(void *l) { (void)l; return NULL; }
 static void *stub_list_next(void *l, void **it) { (void)l; (void)it; return NULL; }
@@ -102,7 +104,7 @@ static void stub_rgba_f32(uint32_t rgba, void *out)
     o[3] = z8ui_u8_norm_to_f32((uint8_t)(rgba));
 }
 static void stub_const_rect(const uint16_t *b, const uint32_t *d, const void *br, void *p) { (void)b; (void)d; (void)br; (void)p; }
-static void stub_trans_clear(const uint16_t *b, const uint32_t *d, void *p) { (void)b; (void)d; (void)p; }
+static void stub_trans_clear(const uint16_t *b, const uint32_t *d, void *p) { (void)b; (void)d; (void)p; ++g_trans_clear_calls; }
 static uint32_t stub_target_enabled(uint32_t a, uint32_t b, uint32_t c) { (void)a; (void)b; (void)c; return 1u; }
 static void stub_target_enable(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { (void)a; (void)b; (void)c; (void)d; }
 static uint32_t stub_backing_rect(uint32_t a, uint32_t b, uint32_t c, void *out)
@@ -580,8 +582,13 @@ int main(void)
         assert(tbl->host_paint_face_overlay(host, &vg_ops, 0, 0, 720, 480, 480, 1u) == FX_BUSY);
     }
 
+    uint32_t submits_before_close = g_submit_calls;
+    uint32_t clears_before_close = g_trans_clear_calls;
     assert(tbl->host_close(host) == FX_OK);
     assert(host->attached == 0u && g_surface.attached == NULL);
+    /* Quiet page-exit close must release VG cache without flashing clear/submit frames. */
+    assert(g_submit_calls == submits_before_close);
+    assert(g_trans_clear_calls == clears_before_close);
 
     /* 9. Stages 2+3+4: All 5 Face LVGL scenes on shared pool (RGB565 thumbnails,
      *    transparent clear, 0/90/270 rotation, dynamic box zero-upload reuse, 0 leaks). */

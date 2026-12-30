@@ -44,6 +44,8 @@ struct z8ui_vg_draw_unit_s {
     int32_t  saved_scissoring;
     int32_t  saved_scissor_rect[4];
     uint8_t  scissor_saved;
+    uint8_t  fill_paint_dirty;
+    uint8_t  stroke_paint_dirty;
 
     /* Persistent fixed-capacity LRU VGImage cache. */
     z8ui_vg_img_slot_t img_cache[Z8UI_VG_IMG_CACHE_SLOTS];
@@ -171,9 +173,10 @@ static int ensure_vg_handles(z8ui_vg_draw_unit_t *u)
     return 1;
 }
 
-static void set_paint_rgba(const z8ui_vg_ops_t *vg, uint32_t paint,
+static void set_paint_rgba(z8ui_vg_draw_unit_t *u, uint32_t paint,
                            lv_color_t color, uint8_t opa, uint32_t paint_mode)
 {
+    const z8ui_vg_ops_t *vg = u->vg;
     uint32_t rgba[4] = {
         z8ui_u8_norm_to_f32(color.red),
         z8ui_u8_norm_to_f32(color.green),
@@ -182,6 +185,8 @@ static void set_paint_rgba(const z8ui_vg_ops_t *vg, uint32_t paint,
     };
     vg->vgSetParameterfv(paint, Z8UI_VG_PAINT_COLOR, 4, rgba);
     vg->vgSetPaint(paint, paint_mode);
+    if (paint_mode & Z8UI_VG_FILL_PATH) u->fill_paint_dirty = 1u;
+    if (paint_mode & Z8UI_VG_STROKE_PATH) u->stroke_paint_dirty = 1u;
 }
 
 static uint32_t pack_sabgr8888(lv_color_t color, uint8_t opa)
@@ -197,6 +202,7 @@ static void prepare_normal_image_state(z8ui_vg_draw_unit_t *u)
     vg->vgSeti(Z8UI_VG_IMAGE_MODE, Z8UI_VG_DRAW_IMAGE_NORMAL);
     vg->vgSetParameterfv(u->fill_paint, Z8UI_VG_PAINT_COLOR, 4, k_normal_paint);
     vg->vgSetPaint(u->fill_paint, Z8UI_VG_FILL_PATH);
+    u->fill_paint_dirty = 1u;
 }
 
 static uint32_t get_solid_rgba_vg_image(z8ui_vg_draw_unit_t *u, lv_color_t color, uint8_t opa);
@@ -396,7 +402,7 @@ static void draw_fill_area(z8ui_vg_draw_unit_t *u,
         }
     } else {
         build_rrect_path_half(u, left * 2, bottom * 2, right * 2, top * 2, r * 2);
-        set_paint_rgba(u->vg, u->fill_paint, dsc->color, opa, Z8UI_VG_FILL_PATH);
+        set_paint_rgba(u, u->fill_paint, dsc->color, opa, Z8UI_VG_FILL_PATH);
         u->vg->vgDrawPath(u->scratch_path, Z8UI_VG_FILL_PATH);
     }
     ++u->stats.fill_tasks;
@@ -473,7 +479,7 @@ static void draw_border_area(z8ui_vg_draw_unit_t *u,
         u->vg->vgSetfv(Z8UI_VG_STROKE_LINE_WIDTH, 1, &bw_f32);
         u->vg->vgSeti(Z8UI_VG_STROKE_CAP_STYLE, Z8UI_VG_CAP_BUTT);
         u->vg->vgSeti(Z8UI_VG_STROKE_JOIN_STYLE, Z8UI_VG_JOIN_MITER);
-        set_paint_rgba(u->vg, u->stroke_paint, dsc->color, opa, Z8UI_VG_STROKE_PATH);
+        set_paint_rgba(u, u->stroke_paint, dsc->color, opa, Z8UI_VG_STROKE_PATH);
 
         int32_t l2 = left * 2 + bw;
         int32_t r2 = right * 2 - bw;
@@ -516,7 +522,7 @@ static void draw_line_task(z8ui_vg_draw_unit_t *u,
     u->vg->vgSeti(Z8UI_VG_STROKE_CAP_STYLE,
                   (dsc->round_start || dsc->round_end) ? Z8UI_VG_CAP_ROUND : Z8UI_VG_CAP_BUTT);
     u->vg->vgSeti(Z8UI_VG_STROKE_JOIN_STYLE, Z8UI_VG_JOIN_ROUND);
-    set_paint_rgba(u->vg, u->stroke_paint, dsc->color, opa, Z8UI_VG_STROKE_PATH);
+    set_paint_rgba(u, u->stroke_paint, dsc->color, opa, Z8UI_VG_STROKE_PATH);
 
     u->vg->vgClearPath(u->scratch_path, 0xFFFu);
     int32_t started = 0;
@@ -1099,6 +1105,8 @@ int z8ui_draw_openvg_begin_frame(z8ui_vg_draw_unit_t *u,
     u->surf_h = (surf_h > 0) ? surf_h : (vp_y + vp_h);
     u->frame_error = 0u;
     u->scissor_saved = 0u;
+    u->fill_paint_dirty = 0u;
+    u->stroke_paint_dirty = 0u;
 
     /* Drain any prior error and snapshot all VG state we may touch. */
     if (vg->vgGetError) {
@@ -1157,8 +1165,12 @@ int z8ui_draw_openvg_end_frame(z8ui_vg_draw_unit_t *u)
     }
     const z8ui_vg_ops_t *vg = u->vg;
 
-    vg->vgSetPaint(u->saved_fill_paint, Z8UI_VG_FILL_PATH);
-    vg->vgSetPaint(u->saved_stroke_paint, Z8UI_VG_STROKE_PATH);
+    if (u->fill_paint_dirty && u->saved_fill_paint != 0u) {
+        vg->vgSetPaint(u->saved_fill_paint, Z8UI_VG_FILL_PATH);
+    }
+    if (u->stroke_paint_dirty && u->saved_stroke_paint != 0u) {
+        vg->vgSetPaint(u->saved_stroke_paint, Z8UI_VG_STROKE_PATH);
+    }
     vg->vgSetfv(Z8UI_VG_STROKE_LINE_WIDTH, 1, &u->saved_stroke_width_f32);
     vg->vgSetfv(Z8UI_VG_STROKE_MITER_LIMIT, 1, &u->saved_stroke_miter_f32);
     vg->vgSeti(Z8UI_VG_STROKE_CAP_STYLE, u->saved_stroke_cap);

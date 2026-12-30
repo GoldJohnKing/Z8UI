@@ -45,6 +45,7 @@ typedef struct {
     uint8_t                skip_model_rebuild;
     uint8_t                face_active;
     uint8_t                overlay_busy;
+    uint8_t                defer_open;
     z8ui_page_provider_t   provider;
     z8ui_font_provider_t   font_provs[3];
     lv_font_t              fonts[3];
@@ -227,6 +228,8 @@ typedef struct {
     int (*host_prepare_face_overlay)(z8ui_overlay_host_t *host,
                                      uint32_t status, uint32_t vw, uint32_t vh,
                                      uint16_t rot_deg, uint8_t *out_clear_transp);
+    void (*host_set_defer_open)(z8ui_overlay_host_t *host, uint8_t defer, uint32_t initial_focus);
+    int  (*host_is_defer_pending)(const z8ui_overlay_host_t *host);
 } z8ui_entry_table_t;
 
 extern const z8ui_entry_table_t z8ui_entry_table;
