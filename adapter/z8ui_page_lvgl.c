@@ -81,9 +81,16 @@ static void fmt_counter(char *dst, uint8_t focus, uint8_t count)
     *p = '\0';
 }
 
-static int link_has_value(const char *v)
+static void format_link_value(char *dst, size_t cap, const char *v)
 {
-    return v && v[0] != '\0' && !(v[0] == '>' && v[1] == '\0');
+    str_copy(dst, cap, v);
+    size_t n = 0u;
+    while (dst[n]) ++n;
+    while (n > 0u && dst[n - 1u] == ' ') dst[--n] = '\0';
+    if (n > 0u && dst[n - 1u] == '>') {
+        dst[--n] = '\0';
+        while (n > 0u && dst[n - 1u] == ' ') dst[--n] = '\0';
+    }
 }
 
 static uint8_t count_visible_rows(const z8ui_page_view_t *view, uint8_t *out_focus_vis)
@@ -214,6 +221,17 @@ static void apply_row_visual_state(z8ui_page_view_t *view, uint8_t idx)
             lv_obj_set_style_bg_color(s->switch_obj,
                 lv_color_hex(focused ? 0xF0F0F0u : 0xCCCCCCu), LV_PART_KNOB);
         }
+    } else if (s->kind == Z8UI_ROW_PICK) {
+        if (s->switch_obj) {
+            uint32_t dot_bg = s->checked
+                ? (focused ? NK_TEXT_BLACK : NK_YELLOW)
+                : (focused ? NK_YELLOW : NK_ROW_BG);
+            uint32_t dot_bd = s->checked
+                ? (focused ? NK_TEXT_BLACK : NK_YELLOW)
+                : (focused ? NK_TEXT_BLACK : NK_CHEVRON_DIM);
+            lv_obj_set_style_bg_color(s->switch_obj, lv_color_hex(dot_bg), 0);
+            lv_obj_set_style_border_color(s->switch_obj, lv_color_hex(dot_bd), 0);
+        }
     } else {
         if (s->right_obj) {
             lv_obj_set_style_text_font(s->right_obj, pick_font(view->font_body), 0);
@@ -231,6 +249,23 @@ static void apply_row_visual_state(z8ui_page_view_t *view, uint8_t idx)
 static void refresh_help_panel(z8ui_page_view_t *view)
 {
     if (!view->help_panel || !view->help_lbl) return;
+    if (view->alert_visible && view->alert_body[0] != '\0') {
+        if (view->help_title_lbl) {
+            lv_label_set_text(view->help_title_lbl,
+                              view->alert_title[0] ? view->alert_title : view->cached_title);
+        }
+        if (view->help_close_lbl) {
+            lv_label_set_text(view->help_close_lbl, "[OK]");
+        }
+        lv_label_set_text(view->help_lbl, view->alert_body);
+        if (view->help_scrim) {
+            lv_obj_set_hidden(view->help_scrim, false);
+            lv_obj_move_foreground(view->help_scrim);
+        }
+        lv_obj_set_hidden(view->help_panel, false);
+        lv_obj_move_foreground(view->help_panel);
+        return;
+    }
     if (!view->help_visible || view->focus_idx >= view->row_count ||
         view->cached_help[view->focus_idx][0] == '\0') {
         if (view->help_scrim) lv_obj_set_hidden(view->help_scrim, true);
@@ -240,6 +275,9 @@ static void refresh_help_panel(z8ui_page_view_t *view)
     if (view->help_title_lbl) {
         const char *t = view->slots[view->focus_idx].cached_label;
         lv_label_set_text(view->help_title_lbl, t[0] ? t : view->cached_title);
+    }
+    if (view->help_close_lbl) {
+        lv_label_set_text(view->help_close_lbl, view->cached_help_close);
     }
     lv_label_set_text(view->help_lbl, view->cached_help[view->focus_idx]);
     if (view->help_scrim) {
@@ -357,17 +395,28 @@ static void create_row_slot(z8ui_page_view_t *view, uint8_t idx, const z8ui_page
         s->right_obj = st;
         s->switch_obj = sw;
     } else if (row->kind == Z8UI_ROW_LINK) {
+        char clean_val[Z8UI_PAGE_VALUE_MAX];
+        format_link_value(clean_val, sizeof(clean_val), row->value);
         lv_obj_t *rg = create_right_group(r, 12);
         lv_obj_t *v = lv_label_create(rg);
-        lv_label_set_text(v, link_has_value(row->value) ? row->value : "");
+        lv_label_set_text(v, clean_val);
         lv_obj_t *arr = lv_label_create(rg);
         lv_label_set_text(arr, ">");
         s->right_group = rg;
         s->right_obj = v;
         s->chevron_obj = arr;
+    } else if (row->kind == Z8UI_ROW_PICK) {
+        lv_obj_t *dot = lv_obj_create(r);
+        lv_obj_set_size(dot, 20, 20);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(dot, 2, 0);
+        lv_obj_set_style_border_opa(dot, LV_OPA_COVER, 0);
+        lv_obj_set_style_pad_all(dot, 0, 0);
+        lv_obj_set_scrollable(dot, false);
+        s->switch_obj = dot;
     } else if (row->kind == Z8UI_ROW_CHOICE || row->kind == Z8UI_ROW_NUMBER ||
-               row->kind == Z8UI_ROW_INFO || row->kind == Z8UI_ROW_PICK ||
-               row->kind == Z8UI_ROW_ACTION) {
+               row->kind == Z8UI_ROW_INFO || row->kind == Z8UI_ROW_ACTION) {
         if (row->value[0] || row->kind == Z8UI_ROW_CHOICE ||
             row->kind == Z8UI_ROW_NUMBER || row->kind == Z8UI_ROW_INFO) {
             lv_obj_t *v = lv_label_create(r);
@@ -678,6 +727,7 @@ void z8ui_page_view_sync(z8ui_page_view_t *view, const z8ui_page_model_t *model)
         view->page_id = model->page_id;
         view->scroll_top = 0u;
         view->help_visible = 0u;
+        view->alert_visible = 0u;
     }
 
     if (!str_eq(view->cached_title, model->title)) {
@@ -742,15 +792,17 @@ void z8ui_page_view_sync(z8ui_page_view_t *view, const z8ui_page_model_t *model)
         }
 
         if (row->kind == Z8UI_ROW_LINK) {
-            const char *want = link_has_value(row->value) ? row->value : "";
             if (!str_eq(s->cached_value, row->value)) {
+                char clean_val[Z8UI_PAGE_VALUE_MAX];
+                format_link_value(clean_val, sizeof(clean_val), row->value);
                 str_copy(s->cached_value, sizeof(s->cached_value), row->value);
                 if (s->right_obj) {
-                    lv_label_set_text(s->right_obj, want);
+                    lv_label_set_text(s->right_obj, clean_val);
                     ++view->text_updates;
                 }
             }
-        } else if (row->kind != Z8UI_ROW_TOGGLE && !str_eq(s->cached_value, row->value)) {
+        } else if (row->kind != Z8UI_ROW_TOGGLE && row->kind != Z8UI_ROW_PICK &&
+                   !str_eq(s->cached_value, row->value)) {
             str_copy(s->cached_value, sizeof(s->cached_value), row->value);
             if (s->right_obj) {
                 lv_label_set_text(s->right_obj, s->cached_value);
@@ -767,6 +819,15 @@ void z8ui_page_view_sync(z8ui_page_view_t *view, const z8ui_page_model_t *model)
             s->state = row->state;
             s->checked = row->checked;
             apply_row_visual_state(view, i);
+        }
+    }
+
+    /* Guarantee visual child order in view->list matches logical slot order
+     * even when some slots were reused and others recreated via lv_obj_create(). */
+    uint8_t vis_idx = 0u;
+    for (uint8_t i = 0u; i < new_cnt; ++i) {
+        if (view->slots[i].row_obj) {
+            lv_obj_move_to_index(view->slots[i].row_obj, (int32_t)vis_idx++);
         }
     }
 
@@ -833,8 +894,19 @@ z8ui_page_action_t z8ui_page_view_handle_input(z8ui_page_view_t *view,
     }
     z8ui_port_bind_context(view->ui);
 
+    if (view->alert_visible) {
+        if (in->kind == Z8UI_INPUT_OK || in->kind == Z8UI_INPUT_RIGHT ||
+            in->kind == Z8UI_INPUT_LEFT || in->kind == Z8UI_INPUT_BACK ||
+            in->kind == Z8UI_INPUT_HELP || in->kind == Z8UI_INPUT_TOUCH_TAP) {
+            view->alert_visible = 0u;
+            refresh_help_panel(view);
+        }
+        return none;
+    }
+
     switch (in->kind) {
         case Z8UI_INPUT_UP:
+            if (view->help_visible) return none;
             if (view->row_count > 0u) {
                 uint8_t next = (view->focus_idx == 0u)
                     ? (uint8_t)(view->row_count - 1u)
@@ -844,6 +916,7 @@ z8ui_page_action_t z8ui_page_view_handle_input(z8ui_page_view_t *view,
             return none;
 
         case Z8UI_INPUT_DOWN:
+            if (view->help_visible) return none;
             if (view->row_count > 0u) {
                 uint8_t next = (uint8_t)((view->focus_idx + 1u) % view->row_count);
                 z8ui_page_view_set_focus(view, next);
@@ -852,6 +925,7 @@ z8ui_page_action_t z8ui_page_view_handle_input(z8ui_page_view_t *view,
 
         case Z8UI_INPUT_REAR_DIAL:
         case Z8UI_INPUT_FRONT_DIAL:
+            if (view->help_visible) return none;
             if (view->row_count > 0u && in->steps != 0) {
                 int32_t cur = (int32_t)view->focus_idx + (int32_t)in->steps;
                 int32_t cnt = (int32_t)view->row_count;
@@ -862,7 +936,12 @@ z8ui_page_action_t z8ui_page_view_handle_input(z8ui_page_view_t *view,
             return none;
 
         case Z8UI_INPUT_HELP:
-            view->help_visible = view->help_visible ? 0u : 1u;
+            if (view->help_visible) {
+                view->help_visible = 0u;
+            } else if (view->focus_idx < view->row_count &&
+                       view->cached_help[view->focus_idx][0] != '\0') {
+                view->help_visible = 1u;
+            }
             refresh_help_panel(view);
             return none;
 
@@ -931,4 +1010,31 @@ z8ui_page_action_t z8ui_page_view_handle_input(z8ui_page_view_t *view,
         default:
             return none;
     }
+}
+
+void z8ui_page_view_set_alert(z8ui_page_view_t *view,
+                              const char *title,
+                              const char *body)
+{
+    if (!view || !view->created) {
+        return;
+    }
+    z8ui_port_bind_context(view->ui);
+    if (!body || body[0] == '\0') {
+        view->alert_visible = 0u;
+        view->alert_title[0] = '\0';
+        view->alert_body[0] = '\0';
+    } else {
+        str_copy(view->alert_title, sizeof(view->alert_title), title ? title : "");
+        str_copy(view->alert_body, sizeof(view->alert_body), body);
+        view->alert_visible = 1u;
+        view->help_visible = 0u;
+    }
+    refresh_help_panel(view);
+}
+
+int z8ui_page_view_is_modal_open(const z8ui_page_view_t *view)
+{
+    if (!view || !view->created) return 0;
+    return (view->alert_visible || view->help_visible) ? 1 : 0;
 }

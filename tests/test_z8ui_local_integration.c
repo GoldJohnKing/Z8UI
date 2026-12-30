@@ -302,6 +302,29 @@ static bool test_fake_rast(void *ud, uint32_t unicode, uint8_t *dst, uint32_t st
     return true;
 }
 
+typedef struct { uint32_t page_id; uint32_t calls; } TestProvCtx;
+
+static int test_prov_build(void *ud, z8ui_page_model_t *m)
+{
+    TestProvCtx *pc = (TestProvCtx *)ud;
+    ++pc->calls;
+    m->page_id = (uint16_t)pc->page_id;
+    strcpy(m->title, "Face List");
+    strcpy(m->footer_hint, "[OK] Select");
+    strcpy(m->help_close_hint, "[?] Close");
+    m->count = 3u;
+    m->rows[0].id = 1u; m->rows[0].kind = Z8UI_ROW_LINK;
+    strcpy(m->rows[0].label, "#1 VIP 1"); strcpy(m->rows[0].value, "3/4 >");
+    strcpy(m->rows[0].help, "Help for VIP 1");
+    m->rows[1].id = 2u; m->rows[1].kind = Z8UI_ROW_TOGGLE; m->rows[1].checked = 1u;
+    strcpy(m->rows[1].label, "Auto-Learn");
+    strcpy(m->rows[1].help, "Help for Auto-Learn");
+    m->rows[2].id = 3u; m->rows[2].kind = Z8UI_ROW_ACTION;
+    strcpy(m->rows[2].label, "Delete");
+    strcpy(m->rows[2].help, "Help for Delete");
+    return 0;
+}
+
 int main(void)
 {
     const z8ui_entry_table_t *tbl = &z8ui_entry_table;
@@ -442,8 +465,100 @@ int main(void)
     assert(host->backend.reset_vg_cache_pending == 0u);
     assert(fctx.rast_calls > prev_rast);
     assert(tbl->host_set_fonts(host, NULL, 0, 0, NULL, 0, 0, NULL, 0, 0) == FX_OK);
+
+    /* 6b. Regression: cross-page child widget ordering (ROOT -> C64 -> LIVE -> ROOT). */
+    g_now_ms += 50u;
+    assert(tbl->host_sync_state(host, VIEW_C64, 8u, 0u) == FX_OK);
+    assert(host->controller.view.row_count == 7u);
+    for (uint8_t i = 0u; i < host->controller.view.row_count; ++i) {
+        assert(lv_obj_get_child(host->controller.view.list, (int32_t)i) ==
+               host->controller.view.slots[i].row_obj);
+    }
+    /* Delete C64 Slot (row 2) must not duplicate '>' in value label. */
+    assert(host->controller.view.slots[2].kind == Z8UI_ROW_LINK);
+    assert(strcmp(lv_label_get_text(host->controller.view.slots[2].right_obj), "(0)") == 0);
+    assert(strcmp(lv_label_get_text(host->controller.view.slots[2].chevron_obj), ">") == 0);
+
+    g_now_ms += 50u;
+    assert(tbl->host_sync_state(host, VIEW_LIVE, 8u, 0u) == FX_OK);
+    for (uint8_t i = 0u; i < host->controller.view.row_count; ++i) {
+        assert(lv_obj_get_child(host->controller.view.list, (int32_t)i) ==
+               host->controller.view.slots[i].row_obj);
+    }
+    g_now_ms += 50u;
+    assert(tbl->host_sync_state(host, VIEW_LIVE_FORMAT, 8u, 0u) == FX_OK);
+    assert(host->controller.view.slots[0].kind == Z8UI_ROW_PICK);
+    assert(host->controller.view.slots[0].switch_obj != NULL);
+
+    g_now_ms += 50u;
+    assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, 0u) == FX_OK);
+    for (uint8_t i = 0u; i < host->controller.view.row_count; ++i) {
+        assert(lv_obj_get_child(host->controller.view.list, (int32_t)i) ==
+               host->controller.view.slots[i].row_obj);
+    }
+
     assert(tbl->host_close(host) == FX_OK);
     assert(g_mock_vg.live_images == 0u);
+
+    /* 6c. Single-source-of-truth provider mode: non-config views, UP/DOWN wrap,
+     *     HELP modal + key swallow, Alert modal, and exported utf16_to_utf8. */
+    {
+        TestProvCtx pctx = { VIEW_FACE_LIST, 0u };
+        z8ui_page_provider_t prov = { test_prov_build, &pctx };
+        assert(tbl->host_set_provider(host, &prov) == FX_OK);
+        g_now_ms += 50u;
+        assert(tbl->host_open(host, &g_page, &lcd, VIEW_FACE_LIST, 8u, NULL, NULL) == FX_OK);
+        assert(pctx.calls >= 1u);
+        uint32_t calls_after_open = pctx.calls;
+        assert(tbl->host_get_focus(host) == 0u);
+        assert(strcmp(lv_label_get_text(host->controller.view.slots[0].right_obj), "3/4") == 0);
+
+        /* UP from 0 wraps to 2 without rebuilding model. */
+        z8ui_page_input_t in_up   = { Z8UI_INPUT_UP, 0, 0, 0 };
+        z8ui_page_input_t in_help = { Z8UI_INPUT_HELP, 0, 0, 0 };
+        z8ui_page_input_t in_back = { Z8UI_INPUT_BACK, 0, 0, 0 };
+        z8ui_page_input_t in_ok   = { Z8UI_INPUT_OK, 0, 0, 0 };
+        g_now_ms += 50u;
+        assert(tbl->host_view_input(host, &in_up) == FX_OK);
+        assert(tbl->host_get_focus(host) == 2u);
+        assert(pctx.calls == calls_after_open);
+
+        /* HELP opens modal, UP is swallowed, BACK closes modal (returns FX_OK). */
+        g_now_ms += 50u;
+        assert(tbl->host_view_input(host, &in_help) == FX_OK);
+        assert(tbl->host_is_modal_open(host) == 1);
+        g_now_ms += 50u;
+        assert(tbl->host_view_input(host, &in_up) == FX_OK);
+        assert(tbl->host_get_focus(host) == 2u);
+        g_now_ms += 50u;
+        assert(tbl->host_view_input(host, &in_back) == FX_OK);
+        assert(tbl->host_is_modal_open(host) == 0);
+
+        /* BACK with no modal returns FX_EMPTY so host knows to leave subview. */
+        g_now_ms += 50u;
+        assert(tbl->host_view_input(host, &in_back) == FX_EMPTY);
+
+        /* Alert modal: open -> UP swallowed -> OK dismisses. */
+        g_now_ms += 50u;
+        assert(tbl->host_set_alert(host, "Notice", "Switch to Photo Mode") == FX_OK);
+        assert(tbl->host_is_modal_open(host) == 1);
+        g_now_ms += 50u;
+        assert(tbl->host_view_input(host, &in_up) == FX_OK);
+        assert(tbl->host_get_focus(host) == 2u);
+        g_now_ms += 50u;
+        assert(tbl->host_view_input(host, &in_ok) == FX_OK);
+        assert(tbl->host_is_modal_open(host) == 0);
+
+        /* Exported utf16_to_utf8 check. */
+        const uint16_t u16[] = { 0x4EBAu, 0x8138u, 0u }; /* "人脸" */
+        char u8[16];
+        assert(tbl->utf16_to_utf8(u8, sizeof(u8), u16) == 6u);
+        assert(strcmp(u8, "\xE4\xBA\xBA\xE8\x84\xB8") == 0);
+
+        assert(tbl->host_close(host) == FX_OK);
+        assert(tbl->host_set_provider(host, NULL) == FX_OK);
+        assert(g_mock_vg.live_images == 0u);
+    }
 
     /* 7. Re-open after bypass clears, simulate in-flight paint -> FX_BUSY guard, then clean close. */
     g_cam.snap.safe_bypass = 0u;

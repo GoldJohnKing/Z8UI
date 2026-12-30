@@ -25,6 +25,53 @@ static const ZpPlugin k_z8ui_host_plugin = {
     .compose = z8ui_host_plugin_compose,
 };
 
+static FxResult host_on_update_provider(z8ui_overlay_host_t *host, z8ui_context_t *ui)
+{
+    if (!host->ctrl_ready) {
+        if (z8ui_page_view_init(&host->controller.view, ui) != 0) {
+            return FX_IO;
+        }
+        if (host->has_fonts) {
+            z8ui_page_view_set_fonts(&host->controller.view,
+                                     &host->fonts[0], &host->fonts[1], &host->fonts[2]);
+        }
+        host->ctrl_ready = 1u;
+    }
+
+    if (!host->skip_model_rebuild) {
+        z8ui_entry_zero(&host->controller.scratch_model, sizeof(host->controller.scratch_model));
+        int rc = host->provider.build_model(host->provider.user_data,
+                                            &host->controller.scratch_model);
+        if (rc == 1) {
+            host->controller.bypass_active = 1u;
+            host->backend.release_vg_pending = 1u;
+            return FX_OK;
+        }
+        if (rc < 0) {
+            return FX_IO;
+        }
+        host->controller.bypass_active = 0u;
+        host->controller.non_config_requested = 0u;
+        z8ui_fill_page_chrome(&host->controller.scratch_model,
+                              host->controller.scratch_model.page_id,
+                              host->controller.lang);
+        z8ui_page_view_sync(&host->controller.view, &host->controller.scratch_model);
+    }
+    host->skip_model_rebuild = 0u;
+
+    if (host->has_pending_focus) {
+        host->has_pending_focus = 0u;
+        uint8_t idx = (uint8_t)host->pending_focus;
+        if (host->controller.view.row_count > 0u && idx >= host->controller.view.row_count) {
+            idx = (uint8_t)(host->controller.view.row_count - 1u);
+        }
+        if (host->controller.view.focus_idx != idx) {
+            z8ui_page_view_set_focus(&host->controller.view, idx);
+        }
+    }
+    return FX_OK;
+}
+
 static FxResult host_on_update(void *user_data, z8ui_context_t *ui,
                                const ZpView *view, uint32_t now_ms)
 {
@@ -33,6 +80,9 @@ static FxResult host_on_update(void *user_data, z8ui_context_t *ui,
     (void)now_ms;
     if (!host) {
         return FX_ARGUMENT;
+    }
+    if (host->has_provider && host->provider.build_model) {
+        return host_on_update_provider(host, ui);
     }
     if (!host->ctrl_ready) {
         if (z8ui_menu_controller_init(&host->controller, ui,
@@ -124,17 +174,24 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
                         void (*read_snapshot)(void *user_data, ExtSnapshot *out),
                         void *user_data)
 {
-    if (!host || !page || !output || !read_snapshot) {
+    if (!host || !page || !output) {
         return FX_ARGUMENT;
     }
-    if (!z8ui_view_is_config(initial_view)) {
-        return FX_EMPTY;
+    if (!host->has_provider) {
+        if (!read_snapshot) {
+            return FX_ARGUMENT;
+        }
+        if (!z8ui_view_is_config(initial_view)) {
+            return FX_EMPTY;
+        }
     }
-    ExtSnapshot *snap = &host->controller.scratch_snap;
-    z8ui_entry_zero(snap, sizeof(*snap));
-    read_snapshot(user_data, snap);
-    if (snap->safe_bypass) {
-        return FX_EMPTY;
+    if (read_snapshot) {
+        ExtSnapshot *snap = &host->controller.scratch_snap;
+        z8ui_entry_zero(snap, sizeof(*snap));
+        read_snapshot(user_data, snap);
+        if (snap->safe_bypass) {
+            return FX_EMPTY;
+        }
     }
 
     if (host->attached) {
@@ -146,6 +203,8 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
 
     uint32_t prev_epoch = host->output_epoch;
     uint8_t saved_has_fonts = host->has_fonts;
+    uint8_t saved_has_prov = host->has_provider;
+    z8ui_page_provider_t saved_prov = host->provider;
     z8ui_font_provider_t saved_provs[3];
     int32_t saved_lh[3], saved_bl[3];
     for (int i = 0; i < 3; ++i) {
@@ -154,6 +213,8 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
         saved_bl[i] = host->font_bl[i];
     }
     z8ui_entry_zero(host, sizeof(*host));
+    host->has_provider = saved_has_prov;
+    host->provider = saved_prov;
     if (saved_has_fonts) {
         host->has_fonts = 1u;
         for (int i = 0; i < 3; ++i) {
@@ -280,14 +341,16 @@ FxResult z8ui_host_sync_state(z8ui_overlay_host_t *host,
     if (!host || !host->attached) {
         return FX_STATE;
     }
-    if (!z8ui_view_is_config(view_id)) {
+    if (!host->has_provider && !z8ui_view_is_config(view_id)) {
         host->controller.non_config_requested = 1u;
         return z8ui_host_sync(host);
     }
     host->controller.current_page = view_id;
     host->controller.lang = lang;
-    host->pending_focus = focus_row;
-    host->has_pending_focus = 1u;
+    if (focus_row != UINT32_MAX) {
+        host->pending_focus = focus_row;
+        host->has_pending_focus = 1u;
+    }
     return z8ui_host_sync(host);
 }
 
@@ -296,7 +359,7 @@ FxResult z8ui_host_sync(z8ui_overlay_host_t *host)
     if (!host || !host->attached) {
         return FX_STATE;
     }
-    if (!z8ui_view_is_config(host->controller.current_page)) {
+    if (!host->has_provider && !z8ui_view_is_config(host->controller.current_page)) {
         FxResult drc = host_detach_internal(host);
         return (drc == FX_OK) ? FX_EMPTY : drc;
     }
@@ -305,7 +368,7 @@ FxResult z8ui_host_sync(z8ui_overlay_host_t *host)
                                     &host->view, zp_clock_ms());
     if (rc == FX_EMPTY || host->controller.bypass_active ||
         host->controller.non_config_requested ||
-        !z8ui_view_is_config(host->controller.current_page)) {
+        (!host->has_provider && !z8ui_view_is_config(host->controller.current_page))) {
         FxResult drc = host_detach_internal(host);
         return (drc == FX_OK) ? FX_EMPTY : drc;
     }
@@ -390,6 +453,73 @@ FxResult z8ui_host_set_fonts(z8ui_overlay_host_t *host,
     return FX_OK;
 }
 
+FxResult z8ui_host_set_provider(z8ui_overlay_host_t *host,
+                                const z8ui_page_provider_t *provider)
+{
+    if (!host) {
+        return FX_ARGUMENT;
+    }
+    if (!provider || !provider->build_model) {
+        host->has_provider = 0u;
+        host->provider.build_model = NULL;
+        host->provider.user_data = NULL;
+        return FX_OK;
+    }
+    host->provider = *provider;
+    host->has_provider = 1u;
+    return FX_OK;
+}
+
+uint32_t z8ui_host_get_focus(const z8ui_overlay_host_t *host)
+{
+    if (!host || !host->ctrl_ready) {
+        return 0u;
+    }
+    return (uint32_t)host->controller.view.focus_idx;
+}
+
+int z8ui_host_is_modal_open(const z8ui_overlay_host_t *host)
+{
+    if (!host || !host->ctrl_ready) {
+        return 0;
+    }
+    return z8ui_page_view_is_modal_open(&host->controller.view);
+}
+
+FxResult z8ui_host_set_alert(z8ui_overlay_host_t *host,
+                             const char *title_utf8,
+                             const char *body_utf8)
+{
+    if (!host || !host->attached || !host->ctrl_ready) {
+        return FX_STATE;
+    }
+    z8ui_page_view_set_alert(&host->controller.view, title_utf8, body_utf8);
+    host->skip_model_rebuild = 1u;
+    z8ui_backend_request_repaint(&host->backend, &host->native);
+    return zp_native_present(&host->native, host->page, &host->session,
+                             &host->view, zp_clock_ms());
+}
+
+FxResult z8ui_host_view_input(z8ui_overlay_host_t *host,
+                              const z8ui_page_input_t *in)
+{
+    if (!host || !host->attached || !host->ctrl_ready || !in) {
+        return FX_STATE;
+    }
+    if (in->kind == Z8UI_INPUT_NONE) {
+        return FX_OK;
+    }
+    z8ui_page_action_t act = z8ui_page_view_handle_input(&host->controller.view, in);
+    host->skip_model_rebuild = 1u;
+    z8ui_backend_request_repaint(&host->backend, &host->native);
+    FxResult rc = zp_native_present(&host->native, host->page, &host->session,
+                                    &host->view, zp_clock_ms());
+    if (rc != FX_OK) {
+        return rc;
+    }
+    return (act.kind == Z8UI_ACTION_BACK) ? FX_EMPTY : FX_OK;
+}
+
 #if defined(__ELF__)
 __attribute__((section(".z8ui.entry"), used))
 #endif
@@ -431,6 +561,12 @@ const z8ui_entry_table_t z8ui_entry_table = {
     .zp_native_request    = zp_native_request,
     .zp_native_wait       = zp_native_wait,
     .host_set_fonts       = z8ui_host_set_fonts,
+    .host_set_provider    = z8ui_host_set_provider,
+    .host_get_focus       = z8ui_host_get_focus,
+    .host_is_modal_open   = z8ui_host_is_modal_open,
+    .host_set_alert       = z8ui_host_set_alert,
+    .host_view_input      = z8ui_host_view_input,
+    .utf16_to_utf8        = z8ui_utf16_to_utf8,
 };
 
 #endif /* Z8_UI_DIRECT_PAINT */

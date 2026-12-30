@@ -26,6 +26,9 @@ int z8ui_view_is_config(uint32_t view_id);
 /* Pure-integer UTF-16LE (BMP) to UTF-8 encoder. Always NUL-terminates dst. */
 size_t z8ui_utf16_to_utf8(char *dst, size_t dst_cap, const uint16_t *src);
 
+/* Populate missing title, footer_hint, and help_close_hint strings on a model. */
+void z8ui_fill_page_chrome(z8ui_page_model_t *m, uint32_t page_id, uint32_t lang);
+
 /* Build a portable z8ui_page_model_t from any table-driven Z8UiPage + ExtSnapshot. */
 int z8ui_build_page_model(z8ui_page_model_t *out,
                           uint16_t page_id,

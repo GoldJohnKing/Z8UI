@@ -89,7 +89,7 @@ typedef struct {
     lv_obj_t *right_group; /* optional right flex group for TOGGLE / LINK */
     lv_obj_t *right_obj;   /* value label or ON/OFF label */
     lv_obj_t *chevron_obj; /* '>' indicator for LINK rows */
-    lv_obj_t *switch_obj;  /* lv_switch for TOGGLE rows only */
+    lv_obj_t *switch_obj;  /* lv_switch for TOGGLE rows or radio dot for PICK rows */
     uint8_t kind;
     uint8_t state;
     uint8_t checked;
@@ -136,7 +136,10 @@ typedef struct {
     uint8_t focus_idx;
     uint8_t scroll_top;
     uint8_t help_visible;
+    uint8_t alert_visible;
     uint8_t created;
+    char alert_title[Z8UI_PAGE_LABEL_MAX];
+    char alert_body[Z8UI_PAGE_HELP_MAX];
     uint32_t widget_creates;
     uint32_t text_updates;
 } z8ui_page_view_t;
@@ -160,5 +163,13 @@ void z8ui_page_view_set_focus(z8ui_page_view_t *view, uint8_t idx);
 /* Process key, dial, help, or touch input and return resulting semantic action. */
 z8ui_page_action_t z8ui_page_view_handle_input(z8ui_page_view_t *view,
                                                const z8ui_page_input_t *in);
+
+/* Show or dismiss a modal alert dialog (pass NULL or empty body to dismiss). */
+void z8ui_page_view_set_alert(z8ui_page_view_t *view,
+                              const char *title,
+                              const char *body);
+
+/* Return 1 if either the help or alert modal overlay is currently visible. */
+int z8ui_page_view_is_modal_open(const z8ui_page_view_t *view);
 
 #endif /* Z8UI_PAGE_LVGL_H */

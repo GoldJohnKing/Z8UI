@@ -128,8 +128,40 @@ static const char *default_page_title(uint32_t view_id, uint32_t lang)
             return pick_str4(lang, "Delete C10-64", "删除机内 C10-64", "刪除機內 C10-64", "機内 C10-64 削除");
         case VIEW_LIVE_FORMAT:
             return pick_str4(lang, "Live Photo Format", "实况照片格式", "實況照片格式", "ライブフォト形式");
+        case VIEW_FACE_LIST:
+            return pick_str4(lang, "Registered People", "已注册人脸", "已註冊人臉列表", "登録リスト");
+        case VIEW_FACE_DETAIL:
+            return pick_str4(lang, "Person Details", "人像管理", "人像設定", "人物詳細");
+        case VIEW_PHOTO_SOURCE:
+            return pick_str4(lang, "Register Person", "人像注册", "人像註冊", "人物登録");
         default:
             return pick_str4(lang, "Z8 Settings", "Z8 设置", "Z8 設定", "Z8 設定");
+    }
+}
+
+void z8ui_fill_page_chrome(z8ui_page_model_t *m, uint32_t page_id, uint32_t lang)
+{
+    if (!m) return;
+    if (m->title[0] == '\0') {
+        str_set(m->title, sizeof(m->title), default_page_title(page_id, lang));
+    }
+    if (m->footer_hint[0] == '\0') {
+        const char *hint = (page_id == VIEW_ROOT)
+            ? pick_str4(lang,
+                        "[OK] Select   [?] Help   [MENU] Back",
+                        "[OK] 进入/切换   [?] 说明   [MENU] 返回",
+                        "[OK] 進入/切換   [?] 說明   [MENU] 返回",
+                        "[OK] 選択/切替   [?] 説明   [MENU] 戻る")
+            : pick_str4(lang,
+                        "[OK] Toggle/OK   [?] Help   [MENU] Back",
+                        "[OK] 切换/确认   [?] 说明   [MENU] 返回",
+                        "[OK] 切換/確認   [?] 說明   [MENU] 返回",
+                        "[OK] 切替/決定   [?] 説明   [MENU] 戻る");
+        str_set(m->footer_hint, sizeof(m->footer_hint), hint);
+    }
+    if (m->help_close_hint[0] == '\0') {
+        str_set(m->help_close_hint, sizeof(m->help_close_hint),
+                pick_str4(lang, "[?] Close", "[?] 关闭", "[?] 關閉", "[?] 閉じる"));
     }
 }
 
@@ -279,7 +311,7 @@ static void build_c64_model(z8ui_page_model_t *m, const ExtSnapshot *s, uint32_t
              pick_str4(lang, "Hide Stock C-10..C-20", "隐藏原厂 C-10..C-20", "隱藏原廠 C-10..C-20", "標準 C-10..20 を隠す"), "",
              "Hide built-in C-10..C-20 slots in Picture Control picker.");
 
-    val[0] = 0; str_cat(val, sizeof(val), "("); str_cat_u32(val, sizeof(val), s->c64_used_slots); str_cat(val, sizeof(val), ") >");
+    val[0] = 0; str_cat(val, sizeof(val), "("); str_cat_u32(val, sizeof(val), s->c64_used_slots); str_cat(val, sizeof(val), ")");
     push_row(m, 3u, Z8UI_ROW_LINK, Z8UI_ROW_SHOW, 0u,
              pick_str4(lang, "Delete C64 Slot", "删除滤镜槽", "刪除濾鏡槽", "C64 枠を削除"), val,
              "Open occupied C64 slot list to delete individual slots.");

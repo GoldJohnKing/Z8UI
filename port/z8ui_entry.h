@@ -20,6 +20,13 @@
 #define Z8UI_ENTRY_MAGIC   0x4955385Au /* "Z8UI" in little-endian */
 #define Z8UI_ENTRY_VERSION 1u
 
+/* Single-source-of-truth model provider implemented by host firmware.
+ * Returns 0 on success, 1 if safe_bypass is active, or <0 on error. */
+typedef struct {
+    int (*build_model)(void *user_data, z8ui_page_model_t *out_model);
+    void *user_data;
+} z8ui_page_provider_t;
+
 typedef struct {
     ZpNative               native;
     ZpSession              session;
@@ -33,6 +40,9 @@ typedef struct {
     uint8_t                ctrl_ready;
     uint8_t                has_pending_focus;
     uint8_t                has_fonts;
+    uint8_t                has_provider;
+    uint8_t                skip_model_rebuild;
+    z8ui_page_provider_t   provider;
     z8ui_font_provider_t   font_provs[3];
     lv_font_t              fonts[3];
     int32_t                font_lh[3];
@@ -84,6 +94,27 @@ FxResult z8ui_host_set_fonts(z8ui_overlay_host_t *host,
                              int32_t body_lh, int32_t body_bl,
                              const z8ui_font_provider_t *small_prov,
                              int32_t small_lh, int32_t small_bl);
+
+/* Attach a host-owned single-source-of-truth page model provider (preserved across open).
+ * Pass NULL to revert to built-in z8ui_menu_controller_t. */
+FxResult z8ui_host_set_provider(z8ui_overlay_host_t *host,
+                                const z8ui_page_provider_t *provider);
+
+/* Query current LVGL focused row index (0-based). */
+uint32_t z8ui_host_get_focus(const z8ui_overlay_host_t *host);
+
+/* Return 1 if help or alert modal overlay is currently open on the host view. */
+int z8ui_host_is_modal_open(const z8ui_overlay_host_t *host);
+
+/* Display or clear a modal alert dialog on the active view and repaint immediately. */
+FxResult z8ui_host_set_alert(z8ui_overlay_host_t *host,
+                             const char *title_utf8,
+                             const char *body_utf8);
+
+/* Route UP/DOWN/DIAL/HELP/BACK/TAP directly to z8ui_page_view_handle_input() and repaint.
+ * Returns FX_OK normally, or FX_EMPTY if BACK was triggered with no modal open. */
+FxResult z8ui_host_view_input(z8ui_overlay_host_t *host,
+                              const z8ui_page_input_t *in);
 
 /* Pure read-only entry table placed at offset 0 of the Z8UI ROM bank. */
 typedef struct {
@@ -148,6 +179,16 @@ typedef struct {
                                int32_t body_lh, int32_t body_bl,
                                const z8ui_font_provider_t *small_prov,
                                int32_t small_lh, int32_t small_bl);
+    FxResult (*host_set_provider)(z8ui_overlay_host_t *host,
+                                  const z8ui_page_provider_t *provider);
+    uint32_t (*host_get_focus)(const z8ui_overlay_host_t *host);
+    int      (*host_is_modal_open)(const z8ui_overlay_host_t *host);
+    FxResult (*host_set_alert)(z8ui_overlay_host_t *host,
+                               const char *title_utf8,
+                               const char *body_utf8);
+    FxResult (*host_view_input)(z8ui_overlay_host_t *host,
+                                const z8ui_page_input_t *in);
+    size_t   (*utf16_to_utf8)(char *dst, size_t dst_cap, const uint16_t *src);
 } z8ui_entry_table_t;
 
 extern const z8ui_entry_table_t z8ui_entry_table;
