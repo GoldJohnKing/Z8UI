@@ -16,6 +16,7 @@
 #include "z8ui_backend.h"
 #include "z8ui_font.h"
 #include "z8ui_z8ext_bridge.h"
+#include "z8ui_face_lvgl.h"
 
 #define Z8UI_ENTRY_MAGIC   0x4955385Au /* "Z8UI" in little-endian */
 #define Z8UI_ENTRY_VERSION 1u
@@ -42,11 +43,16 @@ typedef struct {
     uint8_t                has_fonts;
     uint8_t                has_provider;
     uint8_t                skip_model_rebuild;
+    uint8_t                face_active;
+    uint8_t                overlay_busy;
     z8ui_page_provider_t   provider;
     z8ui_font_provider_t   font_provs[3];
     lv_font_t              fonts[3];
     int32_t                font_lh[3];
     int32_t                font_bl[3];
+    z8ui_vg_ops_t          default_vg;
+    z8ui_face_view_t       face_view;
+    z8ui_face_model_t      face_model;
     _Alignas(16) uint8_t   lvgl_pool[LV_MEM_SIZE];
 } z8ui_overlay_host_t;
 
@@ -115,6 +121,26 @@ FxResult z8ui_host_set_alert(z8ui_overlay_host_t *host,
  * Returns FX_OK normally, or FX_EMPTY if BACK was triggered with no modal open. */
 FxResult z8ui_host_view_input(z8ui_overlay_host_t *host,
                               const z8ui_page_input_t *in);
+
+/* Return pointer to heap-backed face scene model inside host (0 GUI stack usage). */
+z8ui_face_model_t *z8ui_host_face_model_buf(z8ui_overlay_host_t *host);
+
+/* Render host->face_model directly onto active OpenVG target (reuses shared LVGL pool).
+ * Returns FX_BUSY if Menu 0x5D5 owns the host or a reentrant paint is in flight. */
+FxResult z8ui_host_paint_face_overlay(z8ui_overlay_host_t *host,
+                                      const z8ui_vg_ops_t *vg,
+                                      int32_t vp_x, int32_t vp_y,
+                                      int32_t vp_w, int32_t vp_h,
+                                      int32_t surf_h,
+                                      uint8_t clear_transp);
+
+/* Release all LVGL widgets and cached VGImage handles owned by face overlay mode. */
+FxResult z8ui_host_release_face_overlay(z8ui_overlay_host_t *host,
+                                        const z8ui_vg_ops_t *vg);
+
+int z8ui_host_prepare_face_overlay(z8ui_overlay_host_t *host,
+                                   uint32_t status, uint32_t vw, uint32_t vh,
+                                   uint16_t rot_deg, uint8_t *out_clear_transp);
 
 /* Pure read-only entry table placed at offset 0 of the Z8UI ROM bank. */
 typedef struct {
@@ -189,6 +215,18 @@ typedef struct {
     FxResult (*host_view_input)(z8ui_overlay_host_t *host,
                                 const z8ui_page_input_t *in);
     size_t   (*utf16_to_utf8)(char *dst, size_t dst_cap, const uint16_t *src);
+    z8ui_face_model_t *(*host_face_model_buf)(z8ui_overlay_host_t *host);
+    FxResult (*host_paint_face_overlay)(z8ui_overlay_host_t *host,
+                                        const z8ui_vg_ops_t *vg,
+                                        int32_t vp_x, int32_t vp_y,
+                                        int32_t vp_w, int32_t vp_h,
+                                        int32_t surf_h,
+                                        uint8_t clear_transp);
+    FxResult (*host_release_face_overlay)(z8ui_overlay_host_t *host,
+                                          const z8ui_vg_ops_t *vg);
+    int (*host_prepare_face_overlay)(z8ui_overlay_host_t *host,
+                                     uint32_t status, uint32_t vw, uint32_t vh,
+                                     uint16_t rot_deg, uint8_t *out_clear_transp);
 } z8ui_entry_table_t;
 
 extern const z8ui_entry_table_t z8ui_entry_table;

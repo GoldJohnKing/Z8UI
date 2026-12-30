@@ -569,8 +569,115 @@ int main(void)
     assert(tbl->host_close(host) == FX_BUSY);
     assert(host->attached == 1u);
     atomic_store(&host->native.display.painting, 0);
+    /* 8. Shared pool arbitration: face overlay blocked with FX_BUSY while Menu attached. */
+    {
+        z8ui_vg_ops_t vg_ops;
+        mock_vg_fill_ops(&vg_ops, 0);
+        z8ui_face_model_t *fm = tbl->host_face_model_buf(host);
+        assert(fm != NULL);
+        memset(fm, 0, sizeof(*fm));
+        fm->kind = Z8UI_FACE_SCENE_GUIDE;
+        assert(tbl->host_paint_face_overlay(host, &vg_ops, 0, 0, 720, 480, 480, 1u) == FX_BUSY);
+    }
+
     assert(tbl->host_close(host) == FX_OK);
     assert(host->attached == 0u && g_surface.attached == NULL);
+
+    /* 9. Stages 2+3+4: All 5 Face LVGL scenes on shared pool (RGB565 thumbnails,
+     *    transparent clear, 0/90/270 rotation, dynamic box zero-upload reuse, 0 leaks). */
+    {
+        z8ui_vg_ops_t vg_ops;
+        mock_vg_fill_ops(&vg_ops, 0);
+        static uint16_t thumb_a[64u * 64u];
+        static uint16_t thumb_b[64u * 64u];
+        for (uint32_t i = 0u; i < 64u * 64u; ++i) {
+            thumb_a[i] = 0xF800u; /* red */
+            thumb_b[i] = 0x07E0u; /* green */
+        }
+        z8ui_face_model_t *fm = tbl->host_face_model_buf(host);
+        assert(fm != NULL);
+
+        /* 9a. 2x4 Avatar Grid (BROWSE + ACTIONS + SOURCE_PICK + DEL_CONFIRM) */
+        memset(fm, 0, sizeof(*fm));
+        fm->kind = Z8UI_FACE_SCENE_GRID;
+        strcpy(fm->u.grid.title, "Registered People");
+        strcpy(fm->u.grid.footer_hint, "[OK] Actions  [MENU] Close");
+        fm->u.grid.slots[0].valid = 1u; fm->u.grid.slots[0].enabled = 1u;
+        fm->u.grid.slots[0].is_active_vip = 1u; fm->u.grid.slots[0].thumb_rgb565 = thumb_a;
+        strcpy(fm->u.grid.slots[0].label, "VIP 1 (3/4)");
+        fm->u.grid.slots[1].valid = 1u; fm->u.grid.slots[1].enabled = 0u; /* dimmed */
+        fm->u.grid.slots[1].thumb_rgb565 = thumb_b;
+        strcpy(fm->u.grid.slots[1].label, "VIP 2 (1/4)");
+        for (uint8_t mode = 0u; mode < 4u; ++mode) {
+            fm->u.grid.mode = mode;
+            strcpy(fm->u.grid.del_title, "Delete VIP 1?");
+            strcpy(fm->u.grid.del_body, "[OK] Delete  [MENU] Cancel");
+            assert(tbl->host_paint_face_overlay(host, &vg_ops, 60, 50, 600, 380, 480, 0u) == FX_OK);
+        }
+
+        /* 9b. Sample Inspector Wall (64x64 + 128x128 2x GPU preview) */
+        memset(fm, 0, sizeof(*fm));
+        fm->kind = Z8UI_FACE_SCENE_INSPECTOR;
+        strcpy(fm->u.insp.title, "#1 VIP 1  3/4");
+        strcpy(fm->u.insp.meta_line1, "Sharpness: 88  Eye Lock");
+        strcpy(fm->u.insp.warn_text, "Tap OK again to delete");
+        fm->u.insp.del_armed = 1u;
+        fm->u.insp.samples[0].valid = 1u;
+        fm->u.insp.samples[0].thumb_rgb565 = thumb_a;
+        strcpy(fm->u.insp.samples[0].tag, "Front");
+        assert(tbl->host_paint_face_overlay(host, &vg_ops, 60, 50, 600, 380, 480, 0u) == FX_OK);
+
+        /* 9c. Direct Confirm dialog with RGB565 portrait */
+        memset(fm, 0, sizeof(*fm));
+        fm->kind = Z8UI_FACE_SCENE_CONFIRM;
+        fm->u.confirm.phase = 1u; fm->u.confirm.show_btns = 1u; fm->u.confirm.focus_btn = 1u;
+        fm->u.confirm.portrait_rgb565 = thumb_a; fm->u.confirm.portrait_w = 64u; fm->u.confirm.portrait_h = 64u;
+        strcpy(fm->u.confirm.title, "Register Person");
+        strcpy(fm->u.confirm.headline, "Confirm Face Registration?");
+        strcpy(fm->u.confirm.btn_ok, "Confirm"); strcpy(fm->u.confirm.btn_cancel, "Cancel");
+        assert(tbl->host_paint_face_overlay(host, &vg_ops, 0, 0, 720, 480, 480, 0u) == FX_OK);
+
+        /* 9d. Transparent LiveView Guide + zero-texture-upload reuse across repeated frames */
+        memset(fm, 0, sizeof(*fm));
+        fm->kind = Z8UI_FACE_SCENE_GUIDE;
+        strcpy(fm->u.guide.title, "Aim Face in Box");
+        strcpy(fm->u.guide.hint, "Hold steady");
+        strcpy(fm->u.guide.footer_hint, "[Shutter] Capture");
+        uint32_t clears_before = g_mock_vg.clear_calls;
+        assert(tbl->host_paint_face_overlay(host, &vg_ops, 0, 0, 720, 480, 480, 1u) == FX_OK);
+        assert(g_mock_vg.clear_calls == clears_before + 1u);
+        z8ui_vg_stats_t st1, st2;
+        z8ui_draw_openvg_get_stats(host->backend.ui.draw_unit, &st1);
+        for (int rep = 0; rep < 5; ++rep) {
+            assert(tbl->host_paint_face_overlay(host, &vg_ops, 0, 0, 720, 480, 480, 1u) == FX_OK);
+        }
+        z8ui_draw_openvg_get_stats(host->backend.ui.draw_unit, &st2);
+        assert(st2.cache_misses == st1.cache_misses); /* 0 texture uploads on repeated guide frames */
+
+        /* 9e. 384x96 Enrollment Guidance Card at 0 / 90 / 270 deg rotation */
+        memset(fm, 0, sizeof(*fm));
+        fm->kind = Z8UI_FACE_SCENE_ENROLL_HUD;
+        fm->u.hud.total_steps = 3u; fm->u.hud.steps_done = 1u; fm->u.hud.step_idx = 1u;
+        fm->u.hud.stability_pct = 75u; fm->u.hud.thumb_rgb565 = thumb_b;
+        strcpy(fm->u.hud.headline, "Turn slightly left");
+        strcpy(fm->u.hud.subline, "Step 2/3");
+        const uint16_t rots[3] = { 0u, 90u, 270u };
+        for (int ri = 0; ri < 3; ++ri) {
+            fm->rot_deg = rots[ri];
+            int32_t pw = (rots[ri] == 0u) ? 384 : 96;
+            int32_t ph = (rots[ri] == 0u) ? 96 : 384;
+            assert(tbl->host_paint_face_overlay(host, &vg_ops, 168, 10, pw, ph, 480, 1u) == FX_OK);
+        }
+
+        /* Reentrancy guard check */
+        host->overlay_busy = 1u;
+        assert(tbl->host_paint_face_overlay(host, &vg_ops, 168, 10, 384, 96, 480, 1u) == FX_BUSY);
+        host->overlay_busy = 0u;
+
+        /* Clean release -> 0 VG handle leaks, Menu can re-open cleanly on same shared pool */
+        assert(tbl->host_release_face_overlay(host, &vg_ops) == FX_OK);
+        assert(g_mock_vg.live_paths == 0u && g_mock_vg.live_paints == 0u && g_mock_vg.live_images == 0u);
+    }
     assert(g_mutex_depth == 0u && g_gfx_depth == 0u);
     assert(g_mock_vg.invalid_handle_errs == 0u);
     assert(g_mock_vg.live_paths == 0u && g_mock_vg.live_paints == 0u && g_mock_vg.live_images == 0u);

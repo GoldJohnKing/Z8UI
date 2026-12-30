@@ -194,6 +194,14 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
         }
     }
 
+    if (__atomic_load_n(&host->overlay_busy, __ATOMIC_ACQUIRE) != 0u) {
+        return FX_BUSY;
+    }
+    if (host->face_active) {
+        z8ui_face_view_deinit(&host->face_view);
+        z8ui_deinit(&host->backend.ui);
+        host->face_active = 0u;
+    }
     if (host->attached) {
         FxResult drc = host_detach_internal(host);
         if (drc != FX_OK) {
@@ -520,6 +528,189 @@ FxResult z8ui_host_view_input(z8ui_overlay_host_t *host,
     return (act.kind == Z8UI_ACTION_BACK) ? FX_EMPTY : FX_OK;
 }
 
+#if !__STDC_HOSTED__
+static uint32_t host_fw_create_path(void)
+{
+    return fx_native_vg_create_path(fx_native_display_profile.vgCreatePath);
+}
+
+static const z8ui_vg_ops_t *host_resolve_vg(z8ui_overlay_host_t *host,
+                                            const z8ui_vg_ops_t *vg)
+{
+    if (vg) {
+        return vg;
+    }
+    if (!host) {
+        return NULL;
+    }
+    const FxNativeDisplayProfile *p = &fx_native_display_profile;
+    z8ui_vg_ops_t *o = &host->default_vg;
+    z8ui_entry_zero(o, sizeof(*o));
+#define Z8_BIND(fn) o->fn = (__typeof__(o->fn))(uintptr_t)p->fn
+    Z8_BIND(vgClearPath);
+    Z8_BIND(vgDestroyPath);
+    Z8_BIND(vgAppendPathData);
+    Z8_BIND(vgDrawPath);
+    Z8_BIND(vgCreatePaint);
+    Z8_BIND(vgDestroyPaint);
+    Z8_BIND(vgSetPaint);
+    Z8_BIND(vgGetPaint);
+    Z8_BIND(vgSetParameteri);
+    Z8_BIND(vgSetParameterfv);
+    Z8_BIND(vgCreateImage);
+    Z8_BIND(vgDestroyImage);
+    Z8_BIND(vgImageSubData);
+    Z8_BIND(vgDrawImage);
+    Z8_BIND(vgGetError);
+    Z8_BIND(vgSeti);
+    Z8_BIND(vgGeti);
+    Z8_BIND(vgSetfv);
+    Z8_BIND(vgGetfv);
+    Z8_BIND(vgLoadMatrix);
+    Z8_BIND(vgGetMatrix);
+    Z8_BIND(vgClear);
+    Z8_BIND(vgSetiv);
+    Z8_BIND(vgGetiv);
+    Z8_BIND(vgChildImage);
+#undef Z8_BIND
+    o->create_path = p->vgCreatePath ? host_fw_create_path : NULL;
+    return o;
+}
+#else
+static const z8ui_vg_ops_t *host_resolve_vg(z8ui_overlay_host_t *host,
+                                            const z8ui_vg_ops_t *vg)
+{
+    (void)host;
+    return vg;
+}
+#endif
+
+z8ui_face_model_t *z8ui_host_face_model_buf(z8ui_overlay_host_t *host)
+{
+    return host ? &host->face_model : NULL;
+}
+
+FxResult z8ui_host_paint_face_overlay(z8ui_overlay_host_t *host,
+                                      const z8ui_vg_ops_t *vg,
+                                      int32_t vp_x, int32_t vp_y,
+                                      int32_t vp_w, int32_t vp_h,
+                                      int32_t surf_h,
+                                      uint8_t clear_transp)
+{
+    vg = host_resolve_vg(host, vg);
+    if (!host || !vg || vp_w <= 0 || vp_h <= 0) {
+        return FX_ARGUMENT;
+    }
+    if (host->attached) {
+        return FX_BUSY;
+    }
+    uint8_t expected = 0u;
+    if (!__atomic_compare_exchange_n(&host->overlay_busy, &expected, 1u,
+                                     0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return FX_BUSY;
+    }
+
+    uint16_t rot = host->face_model.rot_deg;
+    uint32_t log_w = (rot == 90u || rot == 270u) ? (uint32_t)vp_h : (uint32_t)vp_w;
+    uint32_t log_h = (rot == 90u || rot == 270u) ? (uint32_t)vp_w : (uint32_t)vp_h;
+
+    if (!host->face_active) {
+        if (host->backend.ui.initialized) {
+            z8ui_deinit(&host->backend.ui);
+        }
+        if (z8ui_init(&host->backend.ui, host->lvgl_pool, sizeof(host->lvgl_pool),
+                      log_w, log_h, zp_clock_ms) != 0) {
+            __atomic_store_n(&host->overlay_busy, 0u, __ATOMIC_RELEASE);
+            return FX_IO;
+        }
+        if (z8ui_face_view_init(&host->face_view, &host->backend.ui) != 0) {
+            z8ui_deinit(&host->backend.ui);
+            __atomic_store_n(&host->overlay_busy, 0u, __ATOMIC_RELEASE);
+            return FX_IO;
+        }
+        host->face_active = 1u;
+    } else {
+        z8ui_resize(&host->backend.ui, log_w, log_h);
+    }
+
+    if (host->has_fonts) {
+        z8ui_face_view_set_fonts(&host->face_view,
+                                 &host->fonts[0], &host->fonts[1], &host->fonts[2]);
+    } else {
+        z8ui_face_view_set_fonts(&host->face_view, NULL, NULL, NULL);
+    }
+
+    if (host->backend.reset_vg_cache_pending) {
+        z8ui_release_vg(&host->backend.ui, vg);
+        host->backend.reset_vg_cache_pending = 0u;
+    }
+
+    int src = z8ui_face_view_sync(&host->face_view, &host->face_model);
+    if (src != 0) {
+        __atomic_store_n(&host->overlay_busy, 0u, __ATOMIC_RELEASE);
+        return FX_IO;
+    }
+
+    z8ui_draw_openvg_set_rotation(host->backend.ui.draw_unit, rot);
+    z8ui_draw_openvg_set_clear_transparent(host->backend.ui.draw_unit, clear_transp);
+    (void)z8ui_update(&host->backend.ui);
+    z8ui_invalidate_all(&host->backend.ui);
+    int prc = z8ui_paint(&host->backend.ui, vg, vp_x, vp_y,
+                         (int32_t)log_w, (int32_t)log_h, surf_h);
+    z8ui_draw_openvg_set_rotation(host->backend.ui.draw_unit, 0u);
+    z8ui_draw_openvg_set_clear_transparent(host->backend.ui.draw_unit, 0u);
+
+    __atomic_store_n(&host->overlay_busy, 0u, __ATOMIC_RELEASE);
+    return (prc == 0) ? FX_OK : FX_IO;
+}
+
+FxResult z8ui_host_release_face_overlay(z8ui_overlay_host_t *host,
+                                        const z8ui_vg_ops_t *vg)
+{
+    if (!host) {
+        return FX_ARGUMENT;
+    }
+    if (!host->face_active) {
+        return FX_OK;
+    }
+    uint8_t expected = 0u;
+    if (!__atomic_compare_exchange_n(&host->overlay_busy, &expected, 1u,
+                                     0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return FX_BUSY;
+    }
+    vg = host_resolve_vg(host, vg);
+    if (vg) {
+        z8ui_release_vg(&host->backend.ui, vg);
+    }
+    z8ui_face_view_deinit(&host->face_view);
+    z8ui_deinit(&host->backend.ui);
+    host->face_active = 0u;
+    __atomic_store_n(&host->overlay_busy, 0u, __ATOMIC_RELEASE);
+    return FX_OK;
+}
+
+#if defined(Z8UI_HAS_FACE_ADAPTER) && Z8UI_HAS_FACE_ADAPTER
+extern int z8_face_lvgl_build_model(z8ui_face_model_t *m, uint32_t status,
+                                    uint32_t vw, uint32_t vh,
+                                    uint16_t rot_deg, uint8_t *out_clear_transp);
+#endif
+
+int z8ui_host_prepare_face_overlay(z8ui_overlay_host_t *host,
+                                   uint32_t status, uint32_t vw, uint32_t vh,
+                                   uint16_t rot_deg, uint8_t *out_clear_transp)
+{
+    if (!host) {
+        return 0;
+    }
+#if defined(Z8UI_HAS_FACE_ADAPTER) && Z8UI_HAS_FACE_ADAPTER
+    z8ui_entry_zero(&host->face_model, sizeof(host->face_model));
+    return z8_face_lvgl_build_model(&host->face_model, status, vw, vh, rot_deg, out_clear_transp);
+#else
+    (void)status; (void)vw; (void)vh; (void)rot_deg; (void)out_clear_transp;
+    return 0;
+#endif
+}
+
 #if defined(__ELF__)
 __attribute__((section(".z8ui.entry"), used))
 #endif
@@ -567,6 +758,10 @@ const z8ui_entry_table_t z8ui_entry_table = {
     .host_set_alert       = z8ui_host_set_alert,
     .host_view_input      = z8ui_host_view_input,
     .utf16_to_utf8        = z8ui_utf16_to_utf8,
+    .host_face_model_buf  = z8ui_host_face_model_buf,
+    .host_paint_face_overlay   = z8ui_host_paint_face_overlay,
+    .host_release_face_overlay = z8ui_host_release_face_overlay,
+    .host_prepare_face_overlay = z8ui_host_prepare_face_overlay,
 };
 
 #endif /* Z8_UI_DIRECT_PAINT */

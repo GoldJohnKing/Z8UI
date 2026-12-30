@@ -66,7 +66,7 @@ HOST_CFLAGS=(
 
 HOST_OBJS=()
 HOST_PIDS=()
-for src in "${LVGL_SRCS[@]}" "$ROOT/port/z8ui_font.c" "$ROOT/port/z8ui_port.c" "$ROOT/draw_openvg/z8ui_draw_openvg.c" "$ROOT/adapter/z8ui_page_lvgl.c" "$ROOT/tests/mock_vg.c"; do
+for src in "${LVGL_SRCS[@]}" "$ROOT/port/z8ui_font.c" "$ROOT/port/z8ui_port.c" "$ROOT/draw_openvg/z8ui_draw_openvg.c" "$ROOT/adapter/z8ui_page_lvgl.c" "$ROOT/adapter/z8ui_face_lvgl.c" "$ROOT/tests/mock_vg.c"; do
   rel="${src#$ROOT/}"
   obj="$work/host_objs/${rel//\//_}.o"
   extra=()
@@ -186,7 +186,7 @@ if command -v "$FW_CC" >/dev/null 2>&1; then
   )
   FW_OBJS=()
   FW_PIDS=()
-  for src in "${LVGL_SRCS[@]}" "$ROOT/port/z8ui_font.c" "$ROOT/port/z8ui_port.c" "$ROOT/draw_openvg/z8ui_draw_openvg.c" "$ROOT/adapter/z8ui_page_lvgl.c"; do
+  for src in "${LVGL_SRCS[@]}" "$ROOT/port/z8ui_font.c" "$ROOT/port/z8ui_port.c" "$ROOT/draw_openvg/z8ui_draw_openvg.c" "$ROOT/adapter/z8ui_page_lvgl.c" "$ROOT/adapter/z8ui_face_lvgl.c"; do
     rel="${src#$ROOT/}"
     obj="$work/fw_objs/${rel//\//_}.o"
     "$FW_CC" "${FW_CFLAGS[@]}" -c "$src" -o "$obj" &
@@ -220,6 +220,7 @@ if command -v "$FW_CC" >/dev/null 2>&1; then
 
   cat > "$work/z8ui_check.ld" <<'LD'
 fx_native_vg_create_path  = 0x401a0100;
+fx_native_display_profile = 0x401dee00;
 zp_native_request         = 0x401b0100;
 z8ui_page                 = 0x401b0104;
 z8ui_layout               = 0x401b0108;

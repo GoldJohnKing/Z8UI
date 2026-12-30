@@ -51,6 +51,7 @@ typedef struct {
     int32_t  scissoring;
     int32_t  scissor_rect[4];
     uint32_t clear_color[4];
+    uint32_t clear_calls;
     uint32_t error;
 
     /* Handle tracking. */

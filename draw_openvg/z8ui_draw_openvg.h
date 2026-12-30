@@ -56,6 +56,16 @@ int z8ui_draw_openvg_end_frame(z8ui_vg_draw_unit_t *u);
  * Must be called while a valid OpenVG context is active before page teardown. */
 void z8ui_draw_openvg_release_vg(z8ui_vg_draw_unit_t *u, const z8ui_vg_ops_t *vg);
 
+/* Configure logical-to-physical rotation (0, 90 CW, or 270 CCW degrees). */
+void z8ui_draw_openvg_set_rotation(z8ui_vg_draw_unit_t *u, uint16_t rot_deg);
+
+/* Enable/disable transparent clear of viewport at begin_frame() for overlays. */
+void z8ui_draw_openvg_set_clear_transparent(z8ui_vg_draw_unit_t *u, uint8_t enable);
+
+/* Evict cached VGImage entries referencing data_ptr (must be called under VG lock). */
+void z8ui_draw_openvg_invalidate_img(z8ui_vg_draw_unit_t *u, const z8ui_vg_ops_t *vg,
+                                     const void *data_ptr);
+
 /* Query draw/cache statistics for testing and profiling. */
 void z8ui_draw_openvg_get_stats(const z8ui_vg_draw_unit_t *u, z8ui_vg_stats_t *out);
 void z8ui_draw_openvg_reset_stats(z8ui_vg_draw_unit_t *u);

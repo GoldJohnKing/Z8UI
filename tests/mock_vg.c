@@ -426,6 +426,7 @@ void mock_vg_get_matrix(void *m)
 
 void mock_vg_clear(int32_t x, int32_t y, int32_t w, int32_t h)
 {
+    if (g_vg) ++g_vg->clear_calls;
     (void)x; (void)y; (void)w; (void)h;
     ++g_vg->total_vg_calls;
 }

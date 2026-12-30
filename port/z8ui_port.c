@@ -23,7 +23,7 @@ z8ui_context_t *z8ui_port_current_context(void)
 #else
 #ifndef Z8UI_DRAM_CTX_SLOT_VA
 /* Caller overrides via -DZ8UI_DRAM_CTX_SLOT_VA=... when linking into firmware. */
-#define Z8UI_DRAM_CTX_SLOT_VA UINT64_C(0xA1171B100)
+#define Z8UI_DRAM_CTX_SLOT_VA UINT64_C(0xA11724500)
 #endif
 
 void z8ui_port_bind_context(z8ui_context_t *ctx)
