@@ -91,6 +91,12 @@ static FxResult backend_paint(void *ctx_ptr, const ZpPaintTarget *target)
         return FX_OK;
     }
 
+    if (bctx->reset_vg_cache_pending) {
+        z8ui_release_vg(&bctx->ui, &vg);
+        bctx->reset_vg_cache_pending = 0u;
+        z8ui_invalidate_all(&bctx->ui);
+    }
+
     if (bctx->last_output_epoch != target->output.epoch) {
         bctx->last_output_epoch = target->output.epoch;
         z8ui_invalidate_all(&bctx->ui);

@@ -17,7 +17,7 @@
 #define LV_USE_STDLIB_SPRINTF LV_STDLIB_BUILTIN
 
 /* Caller-owned DRAM heap pool (zero .bss). */
-#define LV_MEM_SIZE         (128U * 1024U)
+#define LV_MEM_SIZE         (192U * 1024U)
 #define LV_MEM_ADR          0x0
 #define LV_MEM_POOL_INCLUDE "z8ui_port_hooks.h"
 #define LV_MEM_POOL_ALLOC(size) z8ui_port_get_mem_pool(size)

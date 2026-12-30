@@ -14,6 +14,7 @@
 
 #if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
 #include "z8ui_backend.h"
+#include "z8ui_font.h"
 #include "z8ui_z8ext_bridge.h"
 
 #define Z8UI_ENTRY_MAGIC   0x4955385Au /* "Z8UI" in little-endian */
@@ -31,7 +32,11 @@ typedef struct {
     uint8_t                attached;
     uint8_t                ctrl_ready;
     uint8_t                has_pending_focus;
-    uint8_t                reserved[1];
+    uint8_t                has_fonts;
+    z8ui_font_provider_t   font_provs[3];
+    lv_font_t              fonts[3];
+    int32_t                font_lh[3];
+    int32_t                font_bl[3];
     _Alignas(16) uint8_t   lvgl_pool[LV_MEM_SIZE];
 } z8ui_overlay_host_t;
 
@@ -69,6 +74,16 @@ FxResult z8ui_host_input_page(z8ui_overlay_host_t *host, const z8ui_page_input_t
  * Returns FX_BUSY if a paint callback is currently in flight; caller must
  * retain host storage and retry later. */
 FxResult z8ui_host_close(z8ui_overlay_host_t *host);
+
+/* Configure optional external font providers (title / body / small) on the host.
+ * Preserved across z8ui_host_open(); safe to call before open or on language change. */
+FxResult z8ui_host_set_fonts(z8ui_overlay_host_t *host,
+                             const z8ui_font_provider_t *title_prov,
+                             int32_t title_lh, int32_t title_bl,
+                             const z8ui_font_provider_t *body_prov,
+                             int32_t body_lh, int32_t body_bl,
+                             const z8ui_font_provider_t *small_prov,
+                             int32_t small_lh, int32_t small_bl);
 
 /* Pure read-only entry table placed at offset 0 of the Z8UI ROM bank. */
 typedef struct {
@@ -124,6 +139,15 @@ typedef struct {
     FxResult (*zp_native_release)(ZpNative *n);
     void (*zp_native_request)(ZpNative *n);
     uint32_t (*zp_native_wait)(const ZpNative *n, uint32_t now, uint32_t stock);
+
+    /* Appended after offset 208 (preserves all existing ABI offsets 0..208). */
+    FxResult (*host_set_fonts)(z8ui_overlay_host_t *host,
+                               const z8ui_font_provider_t *title_prov,
+                               int32_t title_lh, int32_t title_bl,
+                               const z8ui_font_provider_t *body_prov,
+                               int32_t body_lh, int32_t body_bl,
+                               const z8ui_font_provider_t *small_prov,
+                               int32_t small_lh, int32_t small_bl);
 } z8ui_entry_table_t;
 
 extern const z8ui_entry_table_t z8ui_entry_table;

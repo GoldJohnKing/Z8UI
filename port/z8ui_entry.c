@@ -42,15 +42,27 @@ static FxResult host_on_update(void *user_data, z8ui_context_t *ui,
                                       host->controller.user_data) != 0) {
             return FX_IO;
         }
+        if (host->has_fonts) {
+            z8ui_page_view_set_fonts(&host->controller.view,
+                                     &host->fonts[0], &host->fonts[1], &host->fonts[2]);
+        }
         host->ctrl_ready = 1u;
         if (host->has_pending_focus) {
             uint8_t idx = (uint8_t)host->pending_focus;
             if (host->controller.view.row_count > 0u && idx >= host->controller.view.row_count) {
                 idx = (uint8_t)(host->controller.view.row_count - 1u);
             }
+            if (host->controller.current_page < Z8UI_VIEW_COUNT) {
+                host->controller.focus_memory[host->controller.current_page] = idx;
+            }
             z8ui_page_view_set_focus(&host->controller.view, idx);
         }
         return FX_OK;
+    }
+    /* Sync pending focus into focus_memory BEFORE controller_sync so sync does not
+     * temporarily jump focus back to 0 and reset scroll_top on every key press. */
+    if (host->has_pending_focus && host->controller.current_page < Z8UI_VIEW_COUNT) {
+        host->controller.focus_memory[host->controller.current_page] = (uint8_t)host->pending_focus;
     }
     int rc = z8ui_menu_controller_sync(&host->controller);
     if (rc == 1 || rc == -2) {
@@ -63,7 +75,12 @@ static FxResult host_on_update(void *user_data, z8ui_context_t *ui,
         if (host->controller.view.row_count > 0u && idx >= host->controller.view.row_count) {
             idx = (uint8_t)(host->controller.view.row_count - 1u);
         }
-        z8ui_page_view_set_focus(&host->controller.view, idx);
+        if (host->controller.current_page < Z8UI_VIEW_COUNT) {
+            host->controller.focus_memory[host->controller.current_page] = idx;
+        }
+        if (host->controller.view.focus_idx != idx) {
+            z8ui_page_view_set_focus(&host->controller.view, idx);
+        }
     }
     return (rc == 0) ? FX_OK : FX_IO;
 }
@@ -128,7 +145,25 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
     }
 
     uint32_t prev_epoch = host->output_epoch;
+    uint8_t saved_has_fonts = host->has_fonts;
+    z8ui_font_provider_t saved_provs[3];
+    int32_t saved_lh[3], saved_bl[3];
+    for (int i = 0; i < 3; ++i) {
+        saved_provs[i] = host->font_provs[i];
+        saved_lh[i] = host->font_lh[i];
+        saved_bl[i] = host->font_bl[i];
+    }
     z8ui_entry_zero(host, sizeof(*host));
+    if (saved_has_fonts) {
+        host->has_fonts = 1u;
+        for (int i = 0; i < 3; ++i) {
+            host->font_provs[i] = saved_provs[i];
+            host->font_lh[i] = saved_lh[i];
+            host->font_bl[i] = saved_bl[i];
+            z8ui_font_init_with_provider(&host->fonts[i], &host->font_provs[i],
+                                         host->font_lh[i], host->font_bl[i]);
+        }
+    }
 
     ZpOutput out_cfg = *output;
     if (out_cfg.epoch == 0u || (prev_epoch != 0u && (int32_t)(out_cfg.epoch - prev_epoch) <= 0)) {
@@ -137,14 +172,17 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
     host->output_epoch = out_cfg.epoch;
     host->page = page;
 
+    uint16_t logical_w = (out_cfg.viewport.w > 0) ? (uint16_t)out_cfg.viewport.w : out_cfg.width;
+    uint16_t logical_h = (out_cfg.viewport.h > 0) ? (uint16_t)out_cfg.viewport.h : out_cfg.height;
+
     host->view.generation = 1u;
     host->view.page = 0x05D5u; /* Nikon Extensions menu page ID; constant while session is open */
-    host->view.width = out_cfg.width;
-    host->view.height = out_cfg.height;
+    host->view.width = logical_w;
+    host->view.height = logical_h;
     host->view.language = (uint8_t)lang;
 
     if (z8ui_init(&host->backend.ui, host->lvgl_pool, sizeof(host->lvgl_pool),
-                  out_cfg.width, out_cfg.height, zp_clock_ms) != 0) {
+                  logical_w, logical_h, zp_clock_ms) != 0) {
         return FX_IO;
     }
 
@@ -182,20 +220,24 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
          host->native.display.height != out_cfg.height)) {
         uint16_t dw = (uint16_t)host->native.display.width;
         uint16_t dh = (uint16_t)host->native.display.height;
+        int16_t vx = (out_cfg.viewport.x > 0 && out_cfg.viewport.x < (int16_t)dw) ? out_cfg.viewport.x : 0;
+        int16_t vy = (out_cfg.viewport.y > 0 && out_cfg.viewport.y < (int16_t)dh) ? out_cfg.viewport.y : 0;
+        uint16_t vw = (uint16_t)(dw - (uint16_t)vx);
+        uint16_t vh = (uint16_t)(dh - (uint16_t)vy);
         (void)host_detach_internal(host);
         out_cfg.epoch += 1u;
         out_cfg.width = dw;
         out_cfg.height = dh;
-        out_cfg.viewport.x = 0;
-        out_cfg.viewport.y = 0;
-        out_cfg.viewport.w = (int16_t)dw;
-        out_cfg.viewport.h = (int16_t)dh;
+        out_cfg.viewport.x = vx;
+        out_cfg.viewport.y = vy;
+        out_cfg.viewport.w = (int16_t)vw;
+        out_cfg.viewport.h = (int16_t)vh;
         host->output_epoch = out_cfg.epoch;
-        host->view.width = dw;
-        host->view.height = dh;
+        host->view.width = vw;
+        host->view.height = vh;
         host->page = page;
         if (z8ui_init(&host->backend.ui, host->lvgl_pool, sizeof(host->lvgl_pool),
-                      dw, dh, zp_clock_ms) != 0) {
+                      vw, vh, zp_clock_ms) != 0) {
             return FX_IO;
         }
         host->controller.current_page = initial_view;
@@ -304,6 +346,50 @@ FxResult z8ui_host_close(z8ui_overlay_host_t *host)
     return host_detach_internal(host);
 }
 
+FxResult z8ui_host_set_fonts(z8ui_overlay_host_t *host,
+                             const z8ui_font_provider_t *title_prov,
+                             int32_t title_lh, int32_t title_bl,
+                             const z8ui_font_provider_t *body_prov,
+                             int32_t body_lh, int32_t body_bl,
+                             const z8ui_font_provider_t *small_prov,
+                             int32_t small_lh, int32_t small_bl)
+{
+    if (!host) {
+        return FX_ARGUMENT;
+    }
+    const z8ui_font_provider_t *in_p[3] = { title_prov, body_prov, small_prov };
+    int32_t in_lh[3] = { title_lh, body_lh, small_lh };
+    int32_t in_bl[3] = { title_bl, body_bl, small_bl };
+
+    if (!title_prov && !body_prov && !small_prov) {
+        host->has_fonts = 0u;
+        if (host->ctrl_ready) {
+            z8ui_page_view_set_fonts(&host->controller.view, NULL, NULL, NULL);
+            host->backend.reset_vg_cache_pending = 1u;
+        }
+        return FX_OK;
+    }
+
+    for (int i = 0; i < 3; ++i) {
+        if (in_p[i]) {
+            host->font_provs[i] = *in_p[i];
+            host->font_lh[i] = in_lh[i];
+            host->font_bl[i] = in_bl[i];
+            z8ui_font_init_with_provider(&host->fonts[i], &host->font_provs[i],
+                                         host->font_lh[i], host->font_bl[i]);
+        } else {
+            host->fonts[i] = z8ui_font_default;
+        }
+    }
+    host->has_fonts = 1u;
+    if (host->ctrl_ready) {
+        z8ui_page_view_set_fonts(&host->controller.view,
+                                 &host->fonts[0], &host->fonts[1], &host->fonts[2]);
+        host->backend.reset_vg_cache_pending = 1u;
+    }
+    return FX_OK;
+}
+
 #if defined(__ELF__)
 __attribute__((section(".z8ui.entry"), used))
 #endif
@@ -344,6 +430,7 @@ const z8ui_entry_table_t z8ui_entry_table = {
     .zp_native_release    = zp_native_release,
     .zp_native_request    = zp_native_request,
     .zp_native_wait       = zp_native_wait,
+    .host_set_fonts       = z8ui_host_set_fonts,
 };
 
 #endif /* Z8_UI_DIRECT_PAINT */

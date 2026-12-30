@@ -10,7 +10,7 @@
 #include "z8ui_vg_ops.h"
 
 #define Z8UI_DRAW_UNIT_ID_OPENVG 10u
-#define Z8UI_VG_IMG_CACHE_SLOTS  192u
+#define Z8UI_VG_IMG_CACHE_SLOTS  320u
 
 typedef struct {
     uint32_t handle;

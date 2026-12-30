@@ -44,6 +44,9 @@ typedef struct {
     uint16_t page_id;
     uint8_t count;
     char title[Z8UI_PAGE_LABEL_MAX];
+    char footer_hint[Z8UI_PAGE_LABEL_MAX];
+    char footer_status[Z8UI_PAGE_VALUE_MAX];
+    char help_close_hint[32];
     z8ui_page_row_t rows[Z8UI_PAGE_MAX_ROWS];
 } z8ui_page_model_t;
 
@@ -83,7 +86,9 @@ typedef struct {
 typedef struct {
     lv_obj_t *row_obj;
     lv_obj_t *label_obj;
-    lv_obj_t *right_obj;   /* value label, '>' chevron, or NULL */
+    lv_obj_t *right_group; /* optional right flex group for TOGGLE / LINK */
+    lv_obj_t *right_obj;   /* value label or ON/OFF label */
+    lv_obj_t *chevron_obj; /* '>' indicator for LINK rows */
     lv_obj_t *switch_obj;  /* lv_switch for TOGGLE rows only */
     uint8_t kind;
     uint8_t state;
@@ -95,20 +100,41 @@ typedef struct {
 
 typedef struct {
     z8ui_context_t *ui;
+    const lv_font_t *font_title;
+    const lv_font_t *font_body;
+    const lv_font_t *font_small;
+
     lv_obj_t *root;
     lv_obj_t *header;
     lv_obj_t *title_lbl;
     lv_obj_t *counter_lbl;
+    lv_obj_t *help_pill;
+    lv_obj_t *help_pill_lbl;
+    lv_obj_t *back_btn;
+    lv_obj_t *back_btn_lbl;
+    lv_obj_t *body;
     lv_obj_t *list;
+    lv_obj_t *scrollbar;
+    lv_obj_t *scroll_thumb;
+    lv_obj_t *footer;
+    lv_obj_t *footer_hint_lbl;
+    lv_obj_t *footer_status_lbl;
+    lv_obj_t *help_scrim;
     lv_obj_t *help_panel;
+    lv_obj_t *help_title_lbl;
+    lv_obj_t *help_close_lbl;
     lv_obj_t *help_lbl;
 
     z8ui_row_slot_t slots[Z8UI_PAGE_MAX_ROWS];
     char cached_title[Z8UI_PAGE_LABEL_MAX];
+    char cached_footer_hint[Z8UI_PAGE_LABEL_MAX];
+    char cached_footer_status[Z8UI_PAGE_VALUE_MAX];
+    char cached_help_close[32];
     char cached_help[Z8UI_PAGE_MAX_ROWS][Z8UI_PAGE_HELP_MAX];
     uint16_t page_id;
     uint8_t row_count;
     uint8_t focus_idx;
+    uint8_t scroll_top;
     uint8_t help_visible;
     uint8_t created;
     uint32_t widget_creates;
@@ -117,6 +143,13 @@ typedef struct {
 
 int z8ui_page_view_init(z8ui_page_view_t *view, z8ui_context_t *ui);
 void z8ui_page_view_deinit(z8ui_page_view_t *view);
+
+/* Attach optional caller-owned LVGL fonts (title / body / small). Any NULL
+ * argument falls back to LV_FONT_DEFAULT. Safe to call before or after sync. */
+void z8ui_page_view_set_fonts(z8ui_page_view_t *view,
+                              const lv_font_t *font_title,
+                              const lv_font_t *font_body,
+                              const lv_font_t *font_small);
 
 /* Incrementally sync LVGL widgets to match the latest model. */
 void z8ui_page_view_sync(z8ui_page_view_t *view, const z8ui_page_model_t *model);

@@ -270,7 +270,36 @@ static void setup_fake_page(uint32_t w, uint32_t h)
     memset(&g_page, 0, sizeof(g_page));
     g_surface.width = w;
     g_surface.height = h;
+    *(void **)(g_page.raw + 24u) = &g_surface;
     *(void **)(g_page.raw + 32u) = &g_surface;
+}
+
+typedef struct {
+    uint32_t dsc_calls;
+    uint32_t rast_calls;
+} test_font_counter_t;
+
+static bool test_fake_get_dsc(void *ud, uint32_t unicode,
+                              uint16_t *adv_w, uint16_t *box_w, uint16_t *box_h,
+                              int16_t *ofs_x, int16_t *ofs_y)
+{
+    (void)unicode;
+    test_font_counter_t *c = (test_font_counter_t *)ud;
+    ++c->dsc_calls;
+    *adv_w = 10u; *box_w = 8u; *box_h = 12u; *ofs_x = 1; *ofs_y = -2;
+    return true;
+}
+
+static bool test_fake_rast(void *ud, uint32_t unicode, uint8_t *dst, uint32_t stride,
+                           uint16_t box_w, uint16_t box_h)
+{
+    (void)unicode;
+    test_font_counter_t *c = (test_font_counter_t *)ud;
+    ++c->rast_calls;
+    for (uint16_t y = 0u; y < box_h; ++y)
+        for (uint16_t x = 0u; x < box_w; ++x)
+            dst[(size_t)y * stride + x] = 0xFFu;
+    return true;
 }
 
 int main(void)
@@ -300,22 +329,23 @@ int main(void)
     z8ui_overlay_host_t *host = (z8ui_overlay_host_t *)calloc(1, sizeof(*host));
     assert(host != NULL);
 
-    /* 1. Open VIEW_LUT on LCD (720x480) via entry table. */
+    /* 1. Open VIEW_LUT on LCD (720x480 surface, 644x480 viewport preserving x=0..75 left sidebar). */
     ZpOutput lcd = {
         .epoch = 1u, .target = ZP_LCD, .width = 720u, .height = 480u,
-        .viewport = { 0, 0, 720, 480 },
+        .viewport = { 76, 0, 644, 480 },
     };
     assert(tbl->host_open(host, &g_page, &lcd, VIEW_LUT, 1u, read_cam_snapshot, &g_cam) == FX_OK);
     assert(host->attached == 1u && host->ctrl_ready == 1u);
+    assert(host->backend.ui.width == 644 && host->backend.ui.height == 480);
+    assert(host->view.width == 644 && host->view.height == 480);
     assert(g_surface.draw_calls >= 1u);
     assert(g_mock_vg.total_draw_image > 0u);
     assert(g_mock_vg.invalid_handle_errs == 0u);
     assert(g_mutex_depth == 0u && g_gfx_depth == 0u);
 
-    /* 2. Move focus to row 1 (LUT Master) and press OK via ZpEvent -> mutates ExtSnapshot & repaints. */
+    /* 2. Row 0 is LUT Master (no Back row); press OK via ZpEvent -> mutates ExtSnapshot & repaints. */
     g_now_ms += 50u;
     uint32_t draws_before = g_surface.draw_calls;
-    assert(tbl->host_input(host, (ZpEvent){ .kind = ZP_DOWN }) == FX_OK);
     assert(tbl->host_input(host, (ZpEvent){ .kind = ZP_OK }) == FX_OK);
     assert(g_cam.lut_apply_count == 1u);
     assert(g_cam.snap.lut_state.master_on == 1u);
@@ -358,6 +388,62 @@ int main(void)
     g_now_ms += 50u;
     assert(tbl->host_sync(host) == FX_EMPTY);
     assert(host->attached == 0u && g_surface.attached == NULL);
+
+    /* 6b. Test host_set_fonts before host_open (frame 0 uses external font providers) & mid-session swap. */
+    assert(tbl->host_set_fonts != NULL);
+    test_font_counter_t fctx = { 0u, 0u };
+    z8ui_font_provider_t fp = { test_fake_get_dsc, test_fake_rast, &fctx };
+    g_cam.snap.safe_bypass = 0u;
+    g_now_ms += 50u;
+    assert(tbl->host_set_fonts(host, &fp, 22, 3, &fp, 19, 3, &fp, 15, 2) == FX_OK);
+    assert(tbl->host_open(host, &g_page, &evf, VIEW_ROOT, 8u, read_cam_snapshot, &g_cam) == FX_OK);
+    assert(fctx.dsc_calls > 0u && fctx.rast_calls > 0u);
+    assert(host->controller.view.font_title == &host->fonts[0]);
+    assert(host->controller.view.font_body  == &host->fonts[1]);
+    assert(host->controller.view.font_small == &host->fonts[2]);
+    /* Verify 1-row lookahead scrolling through host_sync_state() on VIEW_ROOT (7 visible):
+     * DOWN to row 6 immediately shifts scroll_top to 1 (revealing row 7).
+     * Jump to last_r -> scroll_top=max_top; UP through (last_r-1)..(max_top+1) keeps max_top;
+     * UP to max_top (first visible row) immediately shifts scroll_top to max_top-1 (revealing one above). */
+    assert(host->controller.view.row_count >= 9u);
+    uint8_t last_r = (uint8_t)(host->controller.view.row_count - 1u);
+    uint8_t max_top = (uint8_t)(host->controller.view.row_count - 7u);
+    g_now_ms += 50u;
+    assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, 5u) == FX_OK);
+    assert(host->controller.view.scroll_top == 0u);
+    g_now_ms += 50u;
+    assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, 6u) == FX_OK);
+    assert(host->controller.view.scroll_top == 1u);
+    g_now_ms += 50u;
+    assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, last_r) == FX_OK);
+    assert(host->controller.view.scroll_top == max_top);
+    for (uint8_t r = (uint8_t)(last_r - 1u); r > max_top; --r) {
+        g_now_ms += 50u;
+        assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, r) == FX_OK);
+        assert(host->controller.view.scroll_top == max_top);
+    }
+    g_now_ms += 50u;
+    assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, max_top) == FX_OK);
+    assert(host->controller.view.scroll_top == (uint8_t)(max_top - 1u));
+    /* Idempotence check: syncing same row again does not keep scrolling. */
+    g_now_ms += 50u;
+    assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, max_top) == FX_OK);
+    assert(host->controller.view.scroll_top == (uint8_t)(max_top - 1u));
+    g_now_ms += 50u;
+    assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, 0u) == FX_OK);
+    assert(host->controller.view.scroll_top == 0u);
+
+    /* Swap fonts while attached and sync: triggers cache reset + re-render with 0 leaks. */
+    uint32_t prev_rast = fctx.rast_calls;
+    assert(tbl->host_set_fonts(host, &fp, 28, 4, &fp, 24, 3, &fp, 19, 3) == FX_OK);
+    assert(host->backend.reset_vg_cache_pending == 1u);
+    g_now_ms += 50u;
+    assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, 1u) == FX_OK);
+    assert(host->backend.reset_vg_cache_pending == 0u);
+    assert(fctx.rast_calls > prev_rast);
+    assert(tbl->host_set_fonts(host, NULL, 0, 0, NULL, 0, 0, NULL, 0, 0) == FX_OK);
+    assert(tbl->host_close(host) == FX_OK);
+    assert(g_mock_vg.live_images == 0u);
 
     /* 7. Re-open after bypass clears, simulate in-flight paint -> FX_BUSY guard, then clean close. */
     g_cam.snap.safe_bypass = 0u;

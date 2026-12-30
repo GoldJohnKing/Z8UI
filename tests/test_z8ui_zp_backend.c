@@ -257,7 +257,8 @@ int main(void)
 
     memset(&g_page, 0, sizeof(g_page));
     memset(&g_surface, 0, sizeof(g_surface));
-    /* Wire page->surface at offset 32 (matching native_display.c). */
+    /* Wire page->surface (+24, direct-paint) and page->content (+32, legacy scene). */
+    *(void **)(g_page.raw + 24u) = &g_surface;
     *(void **)(g_page.raw + 32u) = &g_surface;
 
     uint8_t *pool = (uint8_t *)malloc(LV_MEM_SIZE);

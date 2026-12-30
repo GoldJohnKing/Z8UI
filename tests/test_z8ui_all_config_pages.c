@@ -162,18 +162,37 @@ int main(void)
     /* 2. VIEW_C64 -> cycle limit, toggle hide_c20, enter VIEW_C64_DEL, paginate & 2-click delete. */
     ctrl->current_page = VIEW_C64;
     assert(z8ui_menu_controller_sync(ctrl) == 0);
-    z8ui_page_view_set_focus(&ctrl->view, 1u);
+    z8ui_page_view_set_focus(&ctrl->view, 0u);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.c64_limit == 64u);
-    z8ui_page_view_set_focus(&ctrl->view, 2u);
+    z8ui_page_view_set_focus(&ctrl->view, 1u);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.c64_hide_c20 == 1u);
-    z8ui_page_view_set_focus(&ctrl->view, 3u); /* Delete C64 link */
+    z8ui_page_view_set_focus(&ctrl->view, 2u); /* Delete C64 link */
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(ctrl->current_page == VIEW_C64_DEL);
-    assert(ctrl->view.row_count == 12u); /* Back + 10 items + Next Page */
+    assert(ctrl->view.row_count == 11u); /* 10 items + Next Page (no Back row) */
+    /* Verify 1-row lookahead scroll on 11 rows (7 visible, max_top=4):
+     * DOWN to row 6 (last visible) reveals row 7 immediately (scroll_top=1);
+     * JUMP to row 10 -> scroll_top=4; UP through 9..5 keeps scroll_top=4;
+     * UP to row 4 (first visible) immediately reveals row 3 (scroll_top=3). */
+    z8ui_page_view_set_focus(&ctrl->view, 5u);
+    assert(ctrl->view.scroll_top == 0u);
+    z8ui_page_view_set_focus(&ctrl->view, 6u);
+    assert(ctrl->view.scroll_top == 1u);
+    z8ui_page_view_set_focus(&ctrl->view, 10u);
+    assert(ctrl->view.scroll_top == 4u);
+    z8ui_page_view_set_focus(&ctrl->view, 9u);
+    assert(ctrl->view.scroll_top == 4u);
+    z8ui_page_view_set_focus(&ctrl->view, 5u);
+    assert(ctrl->view.scroll_top == 4u);
+    z8ui_page_view_set_focus(&ctrl->view, 4u);
+    assert(ctrl->view.scroll_top == 3u);
+    z8ui_page_view_set_focus(&ctrl->view, 3u);
+    assert(ctrl->view.scroll_top == 2u);
     /* First press arms deletion, second press deletes slot idx=9. */
-    z8ui_page_view_set_focus(&ctrl->view, 1u);
+    z8ui_page_view_set_focus(&ctrl->view, 0u);
+    assert(ctrl->view.scroll_top == 0u);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.c64_used_slots == 12u);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
@@ -185,7 +204,7 @@ int main(void)
     ctrl->current_page = VIEW_DIAG;
     assert(z8ui_menu_controller_sync(ctrl) == 0);
     uint32_t act0 = g_sim.action_calls;
-    z8ui_page_view_set_focus(&ctrl->view, 5u);
+    z8ui_page_view_set_focus(&ctrl->view, 4u);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.action_calls == act0 && ctrl->diag_reset_armed == 1u);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
@@ -195,44 +214,44 @@ int main(void)
     /* 4. VIEW_SQ -> toggle master & reset mode. */
     ctrl->current_page = VIEW_SQ;
     assert(z8ui_menu_controller_sync(ctrl) == 0);
-    z8ui_page_view_set_focus(&ctrl->view, 1u);
+    z8ui_page_view_set_focus(&ctrl->view, 0u);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.sq_master_on == 1u);
-    z8ui_page_view_set_focus(&ctrl->view, 3u);
+    z8ui_page_view_set_focus(&ctrl->view, 2u);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.sq_mode == 0u && g_sim.sq_reset_calls == 1u);
 
     /* 5. VIEW_AF_OPT & VIEW_AF_MORE -> bird toggle, follow_subject grey-out, subpage nav. */
     ctrl->current_page = VIEW_AF_OPT;
     assert(z8ui_menu_controller_sync(ctrl) == 0);
-    z8ui_page_view_set_focus(&ctrl->view, 1u); /* Bird AF */
+    z8ui_page_view_set_focus(&ctrl->view, 0u); /* Bird AF */
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.af_bird_on == 1u);
-    z8ui_page_view_set_focus(&ctrl->view, 3u); /* Follow Subject -> greys out Preset (row 4) */
+    z8ui_page_view_set_focus(&ctrl->view, 2u); /* Follow Subject -> greys out Preset (row 3) */
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.af_follow_subject == 1u);
-    assert(ctrl->view.slots[4].state == Z8UI_ROW_GREY);
+    assert(ctrl->view.slots[3].state == Z8UI_ROW_GREY);
     uint32_t preset_before = g_sim.snap.af_preset;
-    z8ui_page_view_set_focus(&ctrl->view, 4u);
+    z8ui_page_view_set_focus(&ctrl->view, 3u);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.af_preset == preset_before); /* grey row blocked */
-    z8ui_page_view_set_focus(&ctrl->view, 9u); /* Advanced AF link -> VIEW_AF_MORE */
+    z8ui_page_view_set_focus(&ctrl->view, 8u); /* Advanced AF link -> VIEW_AF_MORE */
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(ctrl->current_page == VIEW_AF_MORE);
-    z8ui_page_view_set_focus(&ctrl->view, 1u); /* Sticky Lock */
+    z8ui_page_view_set_focus(&ctrl->view, 0u); /* Sticky Lock */
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert((g_sim.snap.af_pol_feat_mask & Z8_POL_FEAT_STICKY) != 0u);
 
     /* 6. VIEW_FACEPRIO (pure config only) -> mode, blue box, sensitivity, auto-learn. */
     ctrl->current_page = VIEW_FACEPRIO;
     assert(z8ui_menu_controller_sync(ctrl) == 0);
-    z8ui_page_view_set_focus(&ctrl->view, 1u); /* Mode Off -> REID */
+    z8ui_page_view_set_focus(&ctrl->view, 0u); /* Mode Off -> REID */
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.fp_mode == Z8_FP_MODE_REID);
-    z8ui_page_view_set_focus(&ctrl->view, 2u); /* Blue Box */
+    z8ui_page_view_set_focus(&ctrl->view, 1u); /* Blue Box */
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.fp_blue_box_on == 1u);
-    z8ui_page_view_set_focus(&ctrl->view, 5u); /* Auto-Learn */
+    z8ui_page_view_set_focus(&ctrl->view, 4u); /* Auto-Learn */
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.fp_auto_learn_on == 1u);
 

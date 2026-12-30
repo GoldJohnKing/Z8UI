@@ -47,6 +47,9 @@ struct z8ui_vg_draw_unit_s {
     z8ui_vg_img_slot_t img_cache[Z8UI_VG_IMG_CACHE_SLOTS];
     uint32_t cache_tick;
 
+    /* Heap-resident row upload buffer (keeps 512 B off the Nikon GUI task stack). */
+    uint32_t upload_row_buf[128];
+
     /* Counters. */
     z8ui_vg_stats_t stats;
     uint32_t frame_error;
@@ -143,6 +146,10 @@ static void prepare_normal_image_state(z8ui_vg_draw_unit_t *u)
 }
 
 static uint32_t get_solid_rgba_vg_image(z8ui_vg_draw_unit_t *u, lv_color_t color, uint8_t opa);
+static uint32_t get_rrect_vg_image(z8ui_vg_draw_unit_t *u,
+                                   uint16_t w, uint16_t h,
+                                   uint16_t radius, uint16_t border_w,
+                                   lv_color_t color, uint8_t opa);
 
 /* Compute clipped LVGL area intersected with viewport. Returns 0 if empty. */
 static int compute_clip(const z8ui_vg_draw_unit_t *u, const lv_area_t *clip_in,
@@ -303,14 +310,40 @@ static void draw_fill_area(z8ui_vg_draw_unit_t *u,
     int32_t r = (radius == LV_RADIUS_CIRCLE) ? ((w < h ? w : h) / 2) : radius;
     if (r < 0) r = 0;
 
-    /* Use cached 1x1 RGBA8888 VGImage + VG_DRAW_IMAGE_NORMAL (Nikon's native
+    /* Use cached RGBA8888 VGImage + VG_DRAW_IMAGE_NORMAL (Nikon's native
      * YYUV+A menu compositing path: 47/c0=0x10004, 47/c1=255, full SRC_OVER). */
+    int32_t full_w = area->x2 - area->x1 + 1;
+    int32_t full_h = area->y2 - area->y1 + 1;
+    int32_t unclipped = (x1 == area->x1 && y1 == area->y1 && x2 == area->x2 && y2 == area->y2);
+    int32_t max_r = (full_w < full_h ? full_w : full_h) / 2;
+    if (r > max_r) r = max_r;
+
+    if (u->vg->vgDrawImage && u->vg->vgLoadMatrix &&
+        unclipped && r >= 1 && w <= 96 && h <= 96) {
+        uint32_t rr_h = get_rrect_vg_image(u, (uint16_t)w, (uint16_t)h,
+                                           (uint16_t)r, 0u, dsc->color, opa);
+        if (rr_h) {
+            const z8ui_vg_ops_t *vg = u->vg;
+            vg->vgSeti(Z8UI_VG_MATRIX_MODE, Z8UI_VG_MATRIX_IMAGE);
+            prepare_normal_image_state(u);
+            uint32_t mtx[9] = {
+                Z8UI_VG_F32_ONE, 0u, 0u,
+                0u, Z8UI_VG_F32_ONE, 0u,
+                z8ui_i32_to_f32(left), z8ui_i32_to_f32(bottom), Z8UI_VG_F32_ONE,
+            };
+            vg->vgLoadMatrix(mtx);
+            vg->vgDrawImage(rr_h);
+            vg->vgSeti(Z8UI_VG_MATRIX_MODE, Z8UI_VG_MATRIX_PATH);
+            ++u->stats.fill_tasks;
+            record_vg_error(u);
+            return;
+        }
+    }
+
     uint32_t solid_h = (u->vg->vgDrawImage && u->vg->vgLoadMatrix)
         ? get_solid_rgba_vg_image(u, dsc->color, opa) : 0u;
     if (solid_h) {
         const z8ui_vg_ops_t *vg = u->vg;
-        int32_t max_r = (w < h ? w : h) / 2;
-        if (r > max_r) r = max_r;
         vg->vgSeti(Z8UI_VG_MATRIX_MODE, Z8UI_VG_MATRIX_IMAGE);
         prepare_normal_image_state(u);
         if (r >= 2 && w > r * 2 && h > r * 2) {
@@ -380,6 +413,35 @@ static void draw_border_area(z8ui_vg_draw_unit_t *u,
     if (bw * 2 > w) bw = w / 2;
     if (bw * 2 > h) bw = h / 2;
     if (bw <= 0) bw = 1;
+
+    int32_t br = (dsc->radius == LV_RADIUS_CIRCLE) ? ((w < h ? w : h) / 2) : dsc->radius;
+    if (br < 0) br = 0;
+    int32_t max_br = (w < h ? w : h) / 2;
+    if (br > max_br) br = max_br;
+    int32_t b_unclipped = (area->x1 >= clip->x1 && area->y1 >= clip->y1 &&
+                           area->x2 <= clip->x2 && area->y2 <= clip->y2);
+    if (u->vg->vgDrawImage && u->vg->vgLoadMatrix &&
+        b_unclipped && dsc->side == LV_BORDER_SIDE_FULL &&
+        br >= 1 && w <= 96 && h <= 96) {
+        uint32_t rrb_h = get_rrect_vg_image(u, (uint16_t)w, (uint16_t)h,
+                                            (uint16_t)br, (uint16_t)bw, dsc->color, opa);
+        if (rrb_h) {
+            const z8ui_vg_ops_t *vg = u->vg;
+            vg->vgSeti(Z8UI_VG_MATRIX_MODE, Z8UI_VG_MATRIX_IMAGE);
+            prepare_normal_image_state(u);
+            uint32_t mtx[9] = {
+                Z8UI_VG_F32_ONE, 0u, 0u,
+                0u, Z8UI_VG_F32_ONE, 0u,
+                z8ui_i32_to_f32(left), z8ui_i32_to_f32(bottom), Z8UI_VG_F32_ONE,
+            };
+            vg->vgLoadMatrix(mtx);
+            vg->vgDrawImage(rrb_h);
+            vg->vgSeti(Z8UI_VG_MATRIX_MODE, Z8UI_VG_MATRIX_PATH);
+            ++u->stats.border_tasks;
+            record_vg_error(u);
+            return;
+        }
+    }
 
     uint32_t solid_h = (u->vg->vgDrawImage && u->vg->vgLoadMatrix)
         ? get_solid_rgba_vg_image(u, dsc->color, opa) : 0u;
@@ -558,6 +620,96 @@ static uint32_t get_solid_rgba_vg_image(z8ui_vg_draw_unit_t *u, lv_color_t color
     return handle;
 }
 
+/* Pure-integer point-in-rounded-rect test in 8x subpixel coordinates. */
+static inline int pt_in_rrect_8x(int32_t px, int32_t py, int32_t W, int32_t H, int32_t R)
+{
+    if (px < 0 || py < 0 || px > W || py > H) return 0;
+    if (R <= 0) return 1;
+    int32_t mx = (px < W - px) ? px : (W - px);
+    int32_t my = (py < H - py) ? py : (H - py);
+    if (mx >= R || my >= R) return 1;
+    int32_t dx = R - mx;
+    int32_t dy = R - my;
+    return (dx * dx + dy * dy) <= (R * R);
+}
+
+/* Rasterize an antialiased 4x4 supersampled rounded-rect / pill / circle
+ * (fill when border_w == 0, stroked ring when border_w > 0) into an LRU-cached
+ * VG_sABGR_8888 VGImage using pure integer math and heap upload_row_buf. */
+static uint32_t get_rrect_vg_image(z8ui_vg_draw_unit_t *u,
+                                   uint16_t w, uint16_t h,
+                                   uint16_t radius, uint16_t border_w,
+                                   lv_color_t color, uint8_t opa)
+{
+    const z8ui_vg_ops_t *vg = u->vg;
+    if (!vg || !vg->vgCreateImage || !vg->vgImageSubData ||
+        w == 0u || h == 0u || w > 96u || h > 96u) {
+        return 0u;
+    }
+    uint8_t kind = (border_w == 0u) ? 4u : 5u;
+    uint32_t key_id = ((uint32_t)border_w << 16) | (uint32_t)radius;
+    uint32_t tint = pack_sabgr8888(color, opa);
+    z8ui_vg_img_slot_t *slot = cache_lookup(u, kind, NULL, key_id, tint, w, h, LV_COLOR_FORMAT_ARGB8888);
+    if (slot) {
+        return slot->handle;
+    }
+    ++u->stats.cache_misses;
+    uint32_t handle = vg->vgCreateImage(Z8UI_VG_FMT_SABGR_8888, (int32_t)w, (int32_t)h,
+                                        Z8UI_VG_IMG_QUALITY_NONAA);
+    if (!handle) {
+        record_vg_error(u);
+        return 0u;
+    }
+
+    uint32_t rgb = ((uint32_t)color.blue << 16) | ((uint32_t)color.green << 8) | (uint32_t)color.red;
+    int32_t W = (int32_t)w * 8;
+    int32_t H = (int32_t)h * 8;
+    int32_t R = (int32_t)radius * 8;
+    int32_t BW = (int32_t)border_w * 8;
+    int32_t iW = W - 2 * BW;
+    int32_t iH = H - 2 * BW;
+    int32_t iR = (R > BW) ? (R - BW) : 0;
+    uint32_t *row_buf = u->upload_row_buf;
+
+    for (uint16_t y = 0u; y < h; ++y) {
+        for (uint16_t x = 0u; x < w; ++x) {
+            int32_t cov = 0;
+            for (int32_t sy = 0; sy < 4; ++sy) {
+                int32_t py = (int32_t)y * 8 + sy * 2 + 1;
+                for (int32_t sx = 0; sx < 4; ++sx) {
+                    int32_t px = (int32_t)x * 8 + sx * 2 + 1;
+                    int in_out = pt_in_rrect_8x(px, py, W, H, R);
+                    if (in_out) {
+                        if (border_w == 0u || iW <= 0 || iH <= 0 ||
+                            !pt_in_rrect_8x(px - BW, py - BW, iW, iH, iR)) {
+                            ++cov;
+                        }
+                    }
+                }
+            }
+            uint32_t a = ((uint32_t)opa * (uint32_t)cov + 8u) / 16u;
+            row_buf[x] = (a << 24) | rgb;
+        }
+        int32_t dst_y = (int32_t)(h - 1u - y);
+        vg->vgImageSubData(handle, row_buf, (int32_t)((uint32_t)w * 4u),
+                           Z8UI_VG_FMT_SABGR_8888, 0, dst_y, (int32_t)w, 1);
+    }
+    record_vg_error(u);
+
+    slot = cache_alloc_slot(u);
+    slot->handle = handle;
+    slot->key_ptr = NULL;
+    slot->key_id = key_id;
+    slot->tint_rgba = tint;
+    slot->width = w;
+    slot->height = h;
+    slot->kind = kind;
+    slot->format = LV_COLOR_FORMAT_ARGB8888;
+    slot->used = 1u;
+    slot->last_use = ++u->cache_tick;
+    return handle;
+}
+
 static uint32_t upload_a8_as_tinted_vg_image(z8ui_vg_draw_unit_t *u,
                                              const uint8_t *alpha_src,
                                              uint32_t stride,
@@ -574,7 +726,7 @@ static uint32_t upload_a8_as_tinted_vg_image(z8ui_vg_draw_unit_t *u,
         return 0u;
     }
     uint32_t rgb = ((uint32_t)color.blue << 16) | ((uint32_t)color.green << 8) | (uint32_t)color.red;
-    uint32_t row_buf[128];
+    uint32_t *row_buf = u->upload_row_buf;
     for (uint16_t y = 0u; y < h; ++y) {
         const uint8_t *src_row = alpha_src + (uint32_t)y * stride;
         int32_t dst_y = (int32_t)(h - 1u - y);
@@ -610,7 +762,7 @@ static uint32_t upload_rgba_vg_image(z8ui_vg_draw_unit_t *u,
         record_vg_error(u);
         return 0u;
     }
-    uint32_t row_buf[128];
+    uint32_t *row_buf = u->upload_row_buf;
     for (uint16_t y = 0u; y < h; ++y) {
         const uint8_t *src_row = src + (uint32_t)y * stride;
         int32_t dst_y = (int32_t)(h - 1u - y);

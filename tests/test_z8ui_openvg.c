@@ -265,17 +265,17 @@ static void test_font_provider_and_lru_eviction(void)
     lv_label_set_text(cjk_lbl, "\xE4\xB8\xAD"); /* UTF-8 U+4E2D */
     lv_obj_set_pos(cjk_lbl, 10, 10);
 
-    /* Render > Z8UI_VG_IMG_CACHE_SLOTS (192) distinct (glyph, color) entries
-     * across 3 tinted labels to exercise LRU cache eviction cleanly. */
-    const uint32_t palette[3] = { 0xFFFFFFu, 0xF0B429u, 0x7CC4FAu };
-    for (int ci = 0; ci < 3; ++ci) {
+    /* Render > Z8UI_VG_IMG_CACHE_SLOTS (320) distinct (glyph, color) entries
+     * across 4 tinted labels to exercise LRU cache eviction cleanly. */
+    const uint32_t palette[4] = { 0xFFFFFFu, 0xF0B429u, 0x7CC4FAu, 0xCCCCCCu };
+    for (int ci = 0; ci < 4; ++ci) {
         lv_obj_t *many_lbl = lv_label_create(scr);
         lv_obj_set_style_text_color(many_lbl, lv_color_hex(palette[ci]), 0);
         lv_label_set_text(many_lbl,
             "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ"
             "[\\]^_`abcdefghijklmnopqrstuvwxyz");
         lv_obj_set_width(many_lbl, 600);
-        lv_obj_set_pos(many_lbl, 10, 40 + ci * 90);
+        lv_obj_set_pos(many_lbl, 10, 36 + ci * 88);
     }
 
     assert(z8ui_paint(ctx, &ops, 0, 0, 640, 480, 480) == 0);

@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include "z8ui_vg_ops.h"
 
-#define MOCK_VG_MAX_HANDLES 256u
+#define MOCK_VG_MAX_HANDLES 512u
 #define MOCK_VG_MAX_SEGS    64u
 #define MOCK_VG_MAX_COORDS  128u
 #define MOCK_VG_MAX_DRAWS   256u

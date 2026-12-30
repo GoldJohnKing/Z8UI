@@ -136,16 +136,15 @@ static void test_lut_page_pilot(void)
     assert(z8ui_init(ui, pool, LV_MEM_SIZE, 720u, 480u, pilot_clock_ms) == 0);
     assert(z8ui_menu_controller_init(ctrl, ui, VIEW_LUT, EXT_LANG_EN, read_sim_snapshot, &g_cam) == 0);
 
-    assert(ctrl->view.row_count == 8u);
-    assert(ctrl->view.slots[0].kind == Z8UI_ROW_BACK);
-    assert(ctrl->view.slots[1].kind == Z8UI_ROW_TOGGLE && ctrl->view.slots[1].checked == 0u);
-    assert(ctrl->view.slots[2].kind == Z8UI_ROW_TOGGLE && ctrl->view.slots[2].checked == 1u);
+    assert(ctrl->view.row_count == 7u);
+    assert(ctrl->view.slots[0].kind == Z8UI_ROW_TOGGLE && ctrl->view.slots[0].checked == 0u);
+    assert(ctrl->view.slots[1].kind == Z8UI_ROW_TOGGLE && ctrl->view.slots[1].checked == 1u);
+    assert(ctrl->view.slots[2].kind == Z8UI_ROW_TOGGLE && ctrl->view.slots[2].checked == 0u);
     assert(ctrl->view.slots[3].kind == Z8UI_ROW_TOGGLE && ctrl->view.slots[3].checked == 0u);
-    assert(ctrl->view.slots[4].kind == Z8UI_ROW_TOGGLE && ctrl->view.slots[4].checked == 0u);
+    assert(ctrl->view.slots[4].kind == Z8UI_ROW_ACTION);
     assert(ctrl->view.slots[5].kind == Z8UI_ROW_ACTION);
-    assert(ctrl->view.slots[6].kind == Z8UI_ROW_ACTION);
-    assert(ctrl->view.slots[7].kind == Z8UI_ROW_INFO);
-    assert(strcmp(ctrl->view.slots[7].cached_value, "cinematic.cube") == 0);
+    assert(ctrl->view.slots[6].kind == Z8UI_ROW_INFO);
+    assert(strcmp(ctrl->view.slots[6].cached_value, "cinematic.cube") == 0);
 
     (void)z8ui_update(ui);
     assert(ui->flush_count == 0u);
@@ -159,40 +158,45 @@ static void test_lut_page_pilot(void)
     assert(ctrl->view.widget_creates == creates0);
     assert(ctrl->view.text_updates == updates0);
 
+    z8ui_page_input_t in_up   = { Z8UI_INPUT_UP, 0, 0, 0 };
     z8ui_page_input_t in_down = { Z8UI_INPUT_DOWN, 0, 0, 0 };
     z8ui_page_input_t in_ok   = { Z8UI_INPUT_OK, 0, 0, 0 };
+    /* UP from row 0 wraps directly to last real row (6), never a Back row. */
+    assert(z8ui_menu_controller_input(ctrl, &in_up) == 0);
+    assert(ctrl->view.focus_idx == 6u);
     assert(z8ui_menu_controller_input(ctrl, &in_down) == 0);
-    assert(ctrl->view.focus_idx == 1u);
+    assert(ctrl->view.focus_idx == 0u);
+
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_cam.apply_lut_calls == 1u);
     assert(g_cam.snap.lut_state.master_on == 1u);
-    assert(ctrl->view.slots[1].checked == 1u);
-    assert(lv_obj_has_state(ctrl->view.slots[1].switch_obj, LV_STATE_CHECKED));
+    assert(ctrl->view.slots[0].checked == 1u);
+    assert(lv_obj_has_state(ctrl->view.slots[0].switch_obj, LV_STATE_CHECKED));
 
     lv_obj_update_layout(ctrl->view.root);
-    lv_area_t row2_box;
-    lv_obj_get_coords(ctrl->view.slots[2].row_obj, &row2_box);
+    lv_area_t row1_box;
+    lv_obj_get_coords(ctrl->view.slots[1].row_obj, &row1_box);
     z8ui_page_input_t in_tap = {
         Z8UI_INPUT_TOUCH_TAP,
-        (int16_t)((row2_box.x1 + row2_box.x2) / 2),
-        (int16_t)((row2_box.y1 + row2_box.y2) / 2),
+        (int16_t)((row1_box.x1 + row1_box.x2) / 2),
+        (int16_t)((row1_box.y1 + row1_box.y2) / 2),
         0,
     };
     assert(z8ui_menu_controller_input(ctrl, &in_tap) == 0);
-    assert(ctrl->view.focus_idx == 2u);
+    assert(ctrl->view.focus_idx == 1u);
     assert(g_cam.apply_lut_calls == 2u);
     assert(g_cam.snap.lut_state.preview_on == 0u);
-    assert(ctrl->view.slots[2].checked == 0u);
+    assert(ctrl->view.slots[1].checked == 0u);
 
     z8ui_page_input_t in_dial1 = { Z8UI_INPUT_REAR_DIAL, 0, 0, 1 };
     assert(z8ui_menu_controller_input(ctrl, &in_dial1) == 0);
-    assert(ctrl->view.focus_idx == 3u);
+    assert(ctrl->view.focus_idx == 2u);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_cam.snap.lut_state.still_on == 1u);
 
     z8ui_page_input_t in_fdial1 = { Z8UI_INPUT_FRONT_DIAL, 0, 0, 1 };
     assert(z8ui_menu_controller_input(ctrl, &in_fdial1) == 0);
-    assert(ctrl->view.focus_idx == 4u);
+    assert(ctrl->view.focus_idx == 3u);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_cam.snap.lut_state.live_on == 1u);
 
@@ -206,20 +210,20 @@ static void test_lut_page_pilot(void)
     assert(ctrl->current_page == VIEW_LUT);
 
     assert(z8ui_menu_controller_input(ctrl, &in_down) == 0);
-    assert(ctrl->view.focus_idx == 5u);
+    assert(ctrl->view.focus_idx == 4u);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_cam.clear_lut_calls == 1u);
-    assert(strcmp(ctrl->view.slots[7].cached_value, "None") == 0);
-    assert(ctrl->view.slots[1].checked == 0u);
+    assert(strcmp(ctrl->view.slots[6].cached_value, "None") == 0);
+    assert(ctrl->view.slots[0].checked == 0u);
 
     assert(z8ui_menu_controller_input(ctrl, &in_down) == 0);
-    assert(ctrl->view.focus_idx == 6u);
+    assert(ctrl->view.focus_idx == 5u);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_cam.reset_pool_calls == 1u);
 
     uint32_t calls_before = g_cam.apply_lut_calls + g_cam.clear_lut_calls + g_cam.reset_pool_calls;
     assert(z8ui_menu_controller_input(ctrl, &in_down) == 0);
-    assert(ctrl->view.focus_idx == 7u);
+    assert(ctrl->view.focus_idx == 6u);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_cam.apply_lut_calls + g_cam.clear_lut_calls + g_cam.reset_pool_calls == calls_before);
 
@@ -288,17 +292,15 @@ static void test_lut_disabled_stub_path(void)
 
     assert(z8ui_init(ui, pool, LV_MEM_SIZE, 720u, 480u, pilot_clock_ms) == 0);
     assert(z8ui_menu_controller_init(ctrl, ui, VIEW_LUT, EXT_LANG_EN, read_sim_snapshot, &g_cam) == 0);
-    assert(ctrl->view.row_count == 8u);
-    assert(strcmp(ctrl->view.slots[7].cached_value, "None") == 0);
+    assert(ctrl->view.row_count == 7u);
+    assert(strcmp(ctrl->view.slots[6].cached_value, "None") == 0);
     assert(z8ui_paint(ui, &ops, 0, 0, 720, 480, 480) == 0);
 
-    z8ui_page_input_t in_down = { Z8UI_INPUT_DOWN, 0, 0, 0 };
     z8ui_page_input_t in_ok   = { Z8UI_INPUT_OK, 0, 0, 0 };
-    assert(z8ui_menu_controller_input(ctrl, &in_down) == 0);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_cam.apply_lut_calls == 1u);
     assert(g_cam.snap.lut_state.master_on == 0u);
-    assert(ctrl->view.slots[1].checked == 0u);
+    assert(ctrl->view.slots[0].checked == 0u);
 
     z8ui_menu_controller_deinit(ctrl);
     z8ui_release_vg(ui, &ops);

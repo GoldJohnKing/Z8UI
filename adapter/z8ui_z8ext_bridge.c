@@ -101,29 +101,72 @@ static const char *pick_str4(uint32_t lang, const char *en, const char *sc,
     return en;
 }
 
-static const char *default_page_title(uint32_t view_id)
+static const char *default_page_title(uint32_t view_id, uint32_t lang)
 {
     switch (view_id) {
-        case VIEW_ROOT:        return "Z8 Extensions";
-        case VIEW_LIVE:        return "Live Photo";
-        case VIEW_FILMSIM:     return "Film Sim / HDF";
-        case VIEW_LUT:         return "3D LUT Grading";
-        case VIEW_C64:         return "C64 Slots";
-        case VIEW_DIAG:        return "Diagnostics & Reset";
-        case VIEW_SQ:          return "Slow & Quick (S&Q)";
-        case VIEW_FACEPRIO:    return "Face Priority Settings";
-        case VIEW_AF_OPT:      return "AF Strategy";
-        case VIEW_AF_MORE:     return "AF Advanced Settings";
-        case VIEW_C64_DEL:     return "Delete C64 Slot";
-        case VIEW_LIVE_FORMAT: return "Live Photo Format";
-        default:               return "Z8 Settings";
+        case VIEW_ROOT:
+            return pick_str4(lang, "Z8 Extensions", "Z8 扩展设置", "Z8 擴展設定", "Z8 拡張設定");
+        case VIEW_LIVE:
+            return pick_str4(lang, "Live Photo", "实况照片", "實況照片", "ライブフォト");
+        case VIEW_FILMSIM:
+            return pick_str4(lang, "Film Sim / HDF", "胶片模拟 / HDF", "膠片模擬 / HDF", "フィルム / HDF");
+        case VIEW_LUT:
+            return pick_str4(lang, "3D LUT Grading", "3D LUT 调色", "3D LUT 調色", "3D LUT 調整");
+        case VIEW_C64:
+            return pick_str4(lang, "C64 Slots", "C64 滤镜槽", "C64 濾鏡槽", "C64 枠");
+        case VIEW_DIAG:
+            return pick_str4(lang, "Diagnostics & Reset", "诊断与恢复默认", "系統與恢復預設", "情報と初期化");
+        case VIEW_SQ:
+            return pick_str4(lang, "Slow & Quick (S&Q)", "慢与快动作 (S&Q)", "慢與快動作 (S&Q)", "スロー&クイック (S&Q)");
+        case VIEW_FACEPRIO:
+            return pick_str4(lang, "Face Priority & Reg", "人脸优先与注册", "人臉優先與註冊", "顔優先・登録");
+        case VIEW_AF_OPT:
+            return pick_str4(lang, "AF Strategy", "对焦策略", "對焦策略", "AF 方式");
+        case VIEW_AF_MORE:
+            return pick_str4(lang, "AF Advanced", "对焦高级设置", "對焦進階設定", "AF 詳細設定");
+        case VIEW_C64_DEL:
+            return pick_str4(lang, "Delete C10-64", "删除机内 C10-64", "刪除機內 C10-64", "機内 C10-64 削除");
+        case VIEW_LIVE_FORMAT:
+            return pick_str4(lang, "Live Photo Format", "实况照片格式", "實況照片格式", "ライブフォト形式");
+        default:
+            return pick_str4(lang, "Z8 Settings", "Z8 设置", "Z8 設定", "Z8 設定");
     }
+}
+
+static void populate_chrome_strings(z8ui_page_model_t *m, uint32_t page_id,
+                                    const ExtSnapshot *snap, uint32_t lang)
+{
+    const char *hint = (page_id == VIEW_ROOT)
+        ? pick_str4(lang,
+                    "[OK] Select   [?] Help   [MENU] Back",
+                    "[OK] 进入/切换   [?] 说明   [MENU] 返回",
+                    "[OK] 進入/切換   [?] 說明   [MENU] 返回",
+                    "[OK] 選択/切替   [?] 説明   [MENU] 戻る")
+        : pick_str4(lang,
+                    "[OK] Toggle/OK   [?] Help   [MENU] Back",
+                    "[OK] 切换/确认   [?] 说明   [MENU] 返回",
+                    "[OK] 切換/確認   [?] 說明   [MENU] 返回",
+                    "[OK] 切替/決定   [?] 説明   [MENU] 戻る");
+    str_set(m->footer_hint, sizeof(m->footer_hint), hint);
+
+    const char *status = "";
+    if (snap) {
+        if (snap->active_drive == 2u) {
+            status = pick_str4(lang, "Pure EL1 (B:)", "纯净模式 (B卡)", "純淨模式 (B卡)", "EL1 (B)");
+        } else {
+            status = pick_str4(lang, "Pure EL1 (A:)", "纯净模式 (A卡)", "純淨模式 (A卡)", "EL1 (A)");
+        }
+    }
+    str_set(m->footer_status, sizeof(m->footer_status), status);
+    str_set(m->help_close_hint, sizeof(m->help_close_hint),
+            pick_str4(lang, "[?] Close", "[?] 关闭", "[?] 關閉", "[?] 閉じる"));
 }
 
 static z8ui_page_row_t *push_row(z8ui_page_model_t *m, uint16_t id, uint8_t kind,
                                  uint8_t state, uint8_t checked,
                                  const char *label, const char *value, const char *help)
 {
+    if (kind == Z8UI_ROW_BACK) return NULL;
     if (m->count >= Z8UI_PAGE_MAX_ROWS) return NULL;
     z8ui_page_row_t *r = &m->rows[m->count++];
     r->id = id;
@@ -181,18 +224,19 @@ int z8ui_build_page_model(z8ui_page_model_t *out,
     for (size_t i = 0; i < sizeof(*out); ++i) raw[i] = 0u;
 
     out->page_id = page_id;
-    str_set(out->title, sizeof(out->title), title_utf8 ? title_utf8 : default_page_title(page_id));
+    str_set(out->title, sizeof(out->title), title_utf8 ? title_utf8 : default_page_title(page_id, lang));
+    populate_chrome_strings(out, page_id, snap, lang);
 
     uint8_t local_shown[EXT_CHILD_ROWS];
     uint32_t n = z8ui_layout(page, snap, local_shown);
-    if (n > Z8UI_PAGE_MAX_ROWS) n = Z8UI_PAGE_MAX_ROWS;
-    out->count = (uint8_t)n;
+    uint32_t out_n = 0u;
 
-    for (uint32_t i = 0u; i < n; ++i) {
+    for (uint32_t i = 0u; i < n && out_n < Z8UI_PAGE_MAX_ROWS; ++i) {
         uint8_t row_idx = local_shown[i];
-        if (shown_out) shown_out[i] = row_idx;
         const Z8UiRow *r = &page->rows[row_idx];
-        z8ui_page_row_t *dst = &out->rows[i];
+        if (r->kind == Z8UI_KIND_BACK) continue;
+        if (shown_out) shown_out[out_n] = row_idx;
+        z8ui_page_row_t *dst = &out->rows[out_n++];
         dst->id = (uint16_t)(row_idx + 1u);
         dst->kind = r->kind;
         dst->state = (z8ui_state(r, snap) == Z8UI_GREY) ? Z8UI_ROW_GREY : Z8UI_ROW_SHOW;
@@ -202,6 +246,7 @@ int z8ui_build_page_model(z8ui_page_model_t *out,
             z8ui_utf16_to_utf8(dst->help, sizeof(dst->help), z8ui_pick(r->help, lang));
         }
     }
+    out->count = (uint8_t)out_n;
     return 0;
 }
 
@@ -690,7 +735,8 @@ int z8ui_menu_controller_sync(z8ui_menu_controller_t *ctrl)
         uint8_t *mraw = (uint8_t *)model;
         for (size_t i = 0; i < sizeof(*model); ++i) mraw[i] = 0u;
         model->page_id = (uint16_t)ctrl->current_page;
-        str_set(model->title, sizeof(model->title), default_page_title(ctrl->current_page));
+        str_set(model->title, sizeof(model->title), default_page_title(ctrl->current_page, ctrl->lang));
+        populate_chrome_strings(model, ctrl->current_page, snap, ctrl->lang);
         switch (ctrl->current_page) {
             case VIEW_C64:      build_c64_model(model, snap, ctrl->lang); break;
             case VIEW_C64_DEL:  build_c64_del_model(ctrl, model, ctrl->lang); break;
@@ -704,9 +750,15 @@ int z8ui_menu_controller_sync(z8ui_menu_controller_t *ctrl)
     }
 
     z8ui_page_view_sync(&ctrl->view, model);
-    if (ctrl->current_page < Z8UI_VIEW_COUNT &&
-        ctrl->focus_memory[ctrl->current_page] < ctrl->view.row_count) {
-        z8ui_page_view_set_focus(&ctrl->view, ctrl->focus_memory[ctrl->current_page]);
+    if (ctrl->current_page < Z8UI_VIEW_COUNT && ctrl->view.row_count > 0u) {
+        uint8_t target = ctrl->focus_memory[ctrl->current_page];
+        if (target >= ctrl->view.row_count) {
+            target = (uint8_t)(ctrl->view.row_count - 1u);
+            ctrl->focus_memory[ctrl->current_page] = target;
+        }
+        if (ctrl->view.focus_idx != target) {
+            z8ui_page_view_set_focus(&ctrl->view, target);
+        }
     }
     return 0;
 }
