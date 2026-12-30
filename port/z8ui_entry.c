@@ -135,7 +135,24 @@ static FxResult host_on_update(void *user_data, z8ui_context_t *ui,
     return (rc == 0) ? FX_OK : FX_IO;
 }
 
-static FxResult host_detach_internal(z8ui_overlay_host_t *host, uint8_t quiet)
+static int host_acquire_menu_busy(z8ui_overlay_host_t *host, uint8_t *out_prev)
+{
+    uint8_t cur = __atomic_load_n(&host->owner_state, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (cur != Z8UI_OWNER_IDLE && cur != Z8UI_OWNER_MENU) {
+            return 0; /* FACE_BUSY or concurrent MENU_BUSY */
+        }
+        if (__atomic_compare_exchange_n(&host->owner_state, &cur, Z8UI_OWNER_MENU_BUSY,
+                                        0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            if (out_prev) {
+                *out_prev = cur;
+            }
+            return 1;
+        }
+    }
+}
+
+static FxResult host_detach_internal_locked(z8ui_overlay_host_t *host, uint8_t quiet)
 {
     if (!host->attached) {
         return FX_OK;
@@ -169,10 +186,35 @@ static FxResult host_detach_internal(z8ui_overlay_host_t *host, uint8_t quiet)
         z8ui_menu_controller_deinit(&host->controller);
         host->ctrl_ready = 0u;
     }
+    /* If any VG handle survived (e.g. defer_armed skipped release paint), stash it
+     * so the next OpenVG frame destroys it deterministically with zero leaks. */
+    z8ui_detach_vg(&host->backend.ui, &host->detached_vg);
     z8ui_deinit(&host->backend.ui);
     host->attached = 0u;
     host->page = NULL;
     return FX_OK;
+}
+
+static FxResult host_detach_internal(z8ui_overlay_host_t *host, uint8_t quiet)
+{
+    uint8_t cur = __atomic_load_n(&host->owner_state, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (cur == Z8UI_OWNER_IDLE) {
+            return FX_OK;
+        }
+        if (cur != Z8UI_OWNER_MENU) {
+            return FX_BUSY;
+        }
+        if (__atomic_compare_exchange_n(&host->owner_state, &cur, Z8UI_OWNER_MENU_BUSY,
+                                        0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            break;
+        }
+    }
+    FxResult rc = host_detach_internal_locked(host, quiet);
+    __atomic_store_n(&host->owner_state,
+                     (rc == FX_OK) ? Z8UI_OWNER_IDLE : Z8UI_OWNER_MENU,
+                     __ATOMIC_RELEASE);
+    return rc;
 }
 
 FxResult z8ui_host_open(z8ui_overlay_host_t *host,
@@ -194,26 +236,33 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
             return FX_EMPTY;
         }
     }
+    uint8_t prev_owner = Z8UI_OWNER_IDLE;
+    if (!host_acquire_menu_busy(host, &prev_owner)) {
+        return FX_BUSY;
+    }
+
     if (read_snapshot) {
         ExtSnapshot *snap = &host->controller.scratch_snap;
         z8ui_entry_zero(snap, sizeof(*snap));
         read_snapshot(user_data, snap);
         if (snap->safe_bypass) {
+            __atomic_store_n(&host->owner_state, prev_owner, __ATOMIC_RELEASE);
             return FX_EMPTY;
         }
     }
 
-    if (__atomic_load_n(&host->overlay_busy, __ATOMIC_ACQUIRE) != 0u) {
-        return FX_BUSY;
-    }
     if (host->face_active) {
+        /* Detach any cached face OpenVG handles before tearing down LVGL outside a VG
+         * context; backend_paint() destroys them on the first Menu OpenVG frame. */
+        z8ui_detach_vg(&host->backend.ui, &host->detached_vg);
         z8ui_face_view_deinit(&host->face_view);
         z8ui_deinit(&host->backend.ui);
         host->face_active = 0u;
     }
     if (host->attached) {
-        FxResult drc = host_detach_internal(host, 0u);
+        FxResult drc = host_detach_internal_locked(host, 0u);
         if (drc != FX_OK) {
+            __atomic_store_n(&host->owner_state, Z8UI_OWNER_MENU, __ATOMIC_RELEASE);
             return drc;
         }
     }
@@ -232,7 +281,9 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
         saved_lh[i] = host->font_lh[i];
         saved_bl[i] = host->font_bl[i];
     }
-    z8ui_entry_zero(host, sizeof(*host));
+    /* Zero everything before detached_vg / owner_state so owner_state stays
+     * atomically Z8UI_OWNER_MENU_BUSY and detached_vg handles stay intact. */
+    z8ui_entry_zero(host, offsetof(z8ui_overlay_host_t, detached_vg));
     host->has_provider = saved_has_prov;
     host->provider = saved_prov;
     if (saved_defer_open && saved_has_pfocus) {
@@ -268,6 +319,7 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
 
     if (z8ui_init(&host->backend.ui, host->lvgl_pool, sizeof(host->lvgl_pool),
                   logical_w, logical_h, zp_clock_ms) != 0) {
+        __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
         return FX_IO;
     }
 
@@ -278,20 +330,24 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
 
     host->backend.on_update = host_on_update;
     host->backend.user_data = host;
+    host->backend.detached_vg = &host->detached_vg;
 
     FxResult rc = zp_native_retarget(&host->native, &host->session, NULL, &out_cfg);
     if (rc != FX_OK) {
         z8ui_deinit(&host->backend.ui);
+        __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
         return rc;
     }
     if (!zp_open(&host->session, &k_z8ui_host_plugin, &host->view)) {
         z8ui_deinit(&host->backend.ui);
+        __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
         return FX_STATE;
     }
     rc = zp_native_set_backend(&host->native, &z8ui_zp_backend, &host->backend);
     if (rc != FX_OK) {
         zp_close(&host->session);
         z8ui_deinit(&host->backend.ui);
+        __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
         return rc;
     }
     host->attached = 1u;
@@ -310,7 +366,7 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
         int16_t vy = (out_cfg.viewport.y > 0 && out_cfg.viewport.y < (int16_t)dh) ? out_cfg.viewport.y : 0;
         uint16_t vw = (uint16_t)(dw - (uint16_t)vx);
         uint16_t vh = (uint16_t)(dh - (uint16_t)vy);
-        (void)host_detach_internal(host, 0u);
+        (void)host_detach_internal_locked(host, 0u);
         out_cfg.epoch += 1u;
         out_cfg.width = dw;
         out_cfg.height = dh;
@@ -324,6 +380,7 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
         host->page = page;
         if (z8ui_init(&host->backend.ui, host->lvgl_pool, sizeof(host->lvgl_pool),
                       vw, vh, zp_clock_ms) != 0) {
+            __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
             return FX_IO;
         }
         host->controller.current_page = initial_view;
@@ -332,19 +389,23 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
         host->controller.user_data = user_data;
         host->backend.on_update = host_on_update;
         host->backend.user_data = host;
+        host->backend.detached_vg = &host->detached_vg;
         rc = zp_native_retarget(&host->native, &host->session, NULL, &out_cfg);
         if (rc != FX_OK) {
             z8ui_deinit(&host->backend.ui);
+            __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
             return rc;
         }
         if (!zp_open(&host->session, &k_z8ui_host_plugin, &host->view)) {
             z8ui_deinit(&host->backend.ui);
+            __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
             return FX_STATE;
         }
         rc = zp_native_set_backend(&host->native, &z8ui_zp_backend, &host->backend);
         if (rc != FX_OK) {
             zp_close(&host->session);
             z8ui_deinit(&host->backend.ui);
+            __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
             return rc;
         }
         host->attached = 1u;
@@ -357,9 +418,11 @@ FxResult z8ui_host_open(z8ui_overlay_host_t *host,
                                &host->view, zp_clock_ms());
     }
     if (rc != FX_OK) {
-        (void)host_detach_internal(host, 0u);
+        (void)host_detach_internal_locked(host, 0u);
+        __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
         return rc;
     }
+    __atomic_store_n(&host->owner_state, Z8UI_OWNER_MENU, __ATOMIC_RELEASE);
     return FX_OK;
 }
 
@@ -450,6 +513,10 @@ FxResult z8ui_host_set_fonts(z8ui_overlay_host_t *host,
     if (!host) {
         return FX_ARGUMENT;
     }
+    uint8_t prev_owner = Z8UI_OWNER_IDLE;
+    if (!host_acquire_menu_busy(host, &prev_owner)) {
+        return FX_BUSY;
+    }
     const z8ui_font_provider_t *in_p[3] = { title_prov, body_prov, small_prov };
     int32_t in_lh[3] = { title_lh, body_lh, small_lh };
     int32_t in_bl[3] = { title_bl, body_bl, small_bl };
@@ -460,6 +527,7 @@ FxResult z8ui_host_set_fonts(z8ui_overlay_host_t *host,
             z8ui_page_view_set_fonts(&host->controller.view, NULL, NULL, NULL);
             host->backend.reset_vg_cache_pending = 1u;
         }
+        __atomic_store_n(&host->owner_state, prev_owner, __ATOMIC_RELEASE);
         return FX_OK;
     }
 
@@ -480,6 +548,7 @@ FxResult z8ui_host_set_fonts(z8ui_overlay_host_t *host,
                                  &host->fonts[0], &host->fonts[1], &host->fonts[2]);
         host->backend.reset_vg_cache_pending = 1u;
     }
+    __atomic_store_n(&host->owner_state, prev_owner, __ATOMIC_RELEASE);
     return FX_OK;
 }
 
@@ -623,14 +692,15 @@ FxResult z8ui_host_paint_face_overlay(z8ui_overlay_host_t *host,
     if (!host || !vg || vp_w <= 0 || vp_h <= 0) {
         return FX_ARGUMENT;
     }
-    if (host->attached) {
-        return FX_BUSY;
-    }
-    uint8_t expected = 0u;
-    if (!__atomic_compare_exchange_n(&host->overlay_busy, &expected, 1u,
+    uint8_t expected = Z8UI_OWNER_IDLE;
+    if (!__atomic_compare_exchange_n(&host->owner_state, &expected, Z8UI_OWNER_FACE_BUSY,
                                      0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         return FX_BUSY;
     }
+    host->overlay_busy = 1u;
+
+    /* Reclaim any previously detached OpenVG handles inside this valid VG context. */
+    z8ui_destroy_detached_vg(&host->detached_vg, vg);
 
     uint16_t rot = host->face_model.rot_deg;
     uint32_t log_w = (rot == 90u || rot == 270u) ? (uint32_t)vp_h : (uint32_t)vp_w;
@@ -638,16 +708,19 @@ FxResult z8ui_host_paint_face_overlay(z8ui_overlay_host_t *host,
 
     if (!host->face_active) {
         if (host->backend.ui.initialized) {
+            z8ui_release_vg(&host->backend.ui, vg);
             z8ui_deinit(&host->backend.ui);
         }
         if (z8ui_init(&host->backend.ui, host->lvgl_pool, sizeof(host->lvgl_pool),
                       log_w, log_h, zp_clock_ms) != 0) {
-            __atomic_store_n(&host->overlay_busy, 0u, __ATOMIC_RELEASE);
+            host->overlay_busy = 0u;
+            __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
             return FX_IO;
         }
         if (z8ui_face_view_init(&host->face_view, &host->backend.ui) != 0) {
             z8ui_deinit(&host->backend.ui);
-            __atomic_store_n(&host->overlay_busy, 0u, __ATOMIC_RELEASE);
+            host->overlay_busy = 0u;
+            __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
             return FX_IO;
         }
         host->face_active = 1u;
@@ -669,7 +742,8 @@ FxResult z8ui_host_paint_face_overlay(z8ui_overlay_host_t *host,
 
     int src = z8ui_face_view_sync(&host->face_view, &host->face_model);
     if (src != 0) {
-        __atomic_store_n(&host->overlay_busy, 0u, __ATOMIC_RELEASE);
+        host->overlay_busy = 0u;
+        __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
         return FX_IO;
     }
 
@@ -682,7 +756,8 @@ FxResult z8ui_host_paint_face_overlay(z8ui_overlay_host_t *host,
     z8ui_draw_openvg_set_rotation(host->backend.ui.draw_unit, 0u);
     z8ui_draw_openvg_set_clear_transparent(host->backend.ui.draw_unit, 0u);
 
-    __atomic_store_n(&host->overlay_busy, 0u, __ATOMIC_RELEASE);
+    host->overlay_busy = 0u;
+    __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
     return (prc == 0) ? FX_OK : FX_IO;
 }
 
@@ -692,22 +767,36 @@ FxResult z8ui_host_release_face_overlay(z8ui_overlay_host_t *host,
     if (!host) {
         return FX_ARGUMENT;
     }
-    if (!host->face_active) {
-        return FX_OK;
+    uint8_t cur = __atomic_load_n(&host->owner_state, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (cur == Z8UI_OWNER_MENU || cur == Z8UI_OWNER_MENU_BUSY) {
+            return FX_OK; /* Menu already owns/reclaimed host and detached VG handles. */
+        }
+        if (cur != Z8UI_OWNER_IDLE) {
+            return FX_BUSY;
+        }
+        if (__atomic_compare_exchange_n(&host->owner_state, &cur, Z8UI_OWNER_FACE_BUSY,
+                                        0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            break;
+        }
     }
-    uint8_t expected = 0u;
-    if (!__atomic_compare_exchange_n(&host->overlay_busy, &expected, 1u,
-                                     0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        return FX_BUSY;
-    }
+    host->overlay_busy = 1u;
     vg = host_resolve_vg(host, vg);
     if (vg) {
-        z8ui_release_vg(&host->backend.ui, vg);
+        z8ui_destroy_detached_vg(&host->detached_vg, vg);
     }
-    z8ui_face_view_deinit(&host->face_view);
-    z8ui_deinit(&host->backend.ui);
-    host->face_active = 0u;
-    __atomic_store_n(&host->overlay_busy, 0u, __ATOMIC_RELEASE);
+    if (host->face_active) {
+        if (vg) {
+            z8ui_release_vg(&host->backend.ui, vg);
+        } else {
+            z8ui_detach_vg(&host->backend.ui, &host->detached_vg);
+        }
+        z8ui_face_view_deinit(&host->face_view);
+        z8ui_deinit(&host->backend.ui);
+        host->face_active = 0u;
+    }
+    host->overlay_busy = 0u;
+    __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
     return FX_OK;
 }
 
@@ -724,13 +813,22 @@ int z8ui_host_prepare_face_overlay(z8ui_overlay_host_t *host,
     if (!host) {
         return 0;
     }
+    uint8_t expected = Z8UI_OWNER_IDLE;
+    if (!__atomic_compare_exchange_n(&host->owner_state, &expected, Z8UI_OWNER_FACE_BUSY,
+                                     0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return 0;
+    }
+    host->overlay_busy = 1u;
+    int rc = 0;
 #if defined(Z8UI_HAS_FACE_ADAPTER) && Z8UI_HAS_FACE_ADAPTER
     z8ui_entry_zero(&host->face_model, sizeof(host->face_model));
-    return z8_face_lvgl_build_model(&host->face_model, status, vw, vh, rot_deg, out_clear_transp);
+    rc = z8_face_lvgl_build_model(&host->face_model, status, vw, vh, rot_deg, out_clear_transp);
 #else
     (void)status; (void)vw; (void)vh; (void)rot_deg; (void)out_clear_transp;
-    return 0;
 #endif
+    host->overlay_busy = 0u;
+    __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
+    return rc;
 }
 
 static void z8ui_host_set_defer_open(z8ui_overlay_host_t *host,

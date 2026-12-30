@@ -676,12 +676,34 @@ int main(void)
             assert(tbl->host_paint_face_overlay(host, &vg_ops, 168, 10, pw, ph, 480, 1u) == FX_OK);
         }
 
-        /* Reentrancy guard check */
-        host->overlay_busy = 1u;
+        /* Atomic ownership guard checks (FACE_BUSY / MENU_BUSY reject concurrent ops) */
+        __atomic_store_n(&host->owner_state, Z8UI_OWNER_FACE_BUSY, __ATOMIC_RELEASE);
         assert(tbl->host_paint_face_overlay(host, &vg_ops, 168, 10, 384, 96, 480, 1u) == FX_BUSY);
-        host->overlay_busy = 0u;
+        assert(tbl->host_release_face_overlay(host, &vg_ops) == FX_BUSY);
+        assert(tbl->host_prepare_face_overlay(host, 0u, 384u, 96u, 0u, NULL) == 0);
+        assert(tbl->host_open(host, &g_page, &evf, VIEW_ROOT, 1u, read_cam_snapshot, &g_cam) == FX_BUSY);
+        assert(tbl->host_set_fonts(host, NULL, 0, 0, NULL, 0, 0, NULL, 0, 0) == FX_BUSY);
+        __atomic_store_n(&host->owner_state, Z8UI_OWNER_IDLE, __ATOMIC_RELEASE);
 
-        /* Clean release -> 0 VG handle leaks, Menu can re-open cleanly on same shared pool */
+        /* Orphaned Face -> Menu transition WITHOUT calling host_release_face_overlay():
+         * host_open() must detach live Face VG handles and Menu's first paint must destroy
+         * them deterministically (zero leaked VGPath/VGPaint/VGImage handles). */
+        assert(host->face_active == 1u);
+        assert(g_mock_vg.live_paths > 0u || g_mock_vg.live_paints > 0u || g_mock_vg.live_images > 0u);
+        evf.epoch += 1u;
+        assert(tbl->host_open(host, &g_page, &evf, VIEW_ROOT, 1u, read_cam_snapshot, &g_cam) == FX_OK);
+        assert(host->owner_state == Z8UI_OWNER_MENU);
+        assert(host->detached_vg.image_count == 0u && host->detached_vg.path_count == 0u && host->detached_vg.paint_count == 0u);
+        /* While Menu owns host, Face prepare/paint must reject cleanly and release is a safe no-op. */
+        assert(tbl->host_prepare_face_overlay(host, 0u, 384u, 96u, 0u, NULL) == 0);
+        assert(tbl->host_paint_face_overlay(host, &vg_ops, 168, 10, 384, 96, 480, 1u) == FX_BUSY);
+        assert(tbl->host_release_face_overlay(host, &vg_ops) == FX_OK);
+        assert(tbl->host_close(host) == FX_OK);
+        assert(host->owner_state == Z8UI_OWNER_IDLE);
+        assert(g_mock_vg.live_paths == 0u && g_mock_vg.live_paints == 0u && g_mock_vg.live_images == 0u);
+
+        /* Also verify clean Face release path directly */
+        assert(tbl->host_paint_face_overlay(host, &vg_ops, 168, 10, 384, 96, 480, 1u) == FX_OK);
         assert(tbl->host_release_face_overlay(host, &vg_ops) == FX_OK);
         assert(g_mock_vg.live_paths == 0u && g_mock_vg.live_paints == 0u && g_mock_vg.live_images == 0u);
     }

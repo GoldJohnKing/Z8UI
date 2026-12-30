@@ -61,6 +61,8 @@ void z8ui_invalidate_area(z8ui_context_t *ctx,
 /* Release all retained OpenVG handles (call while VG context is valid) and
  * tear down LVGL cleanly. */
 void z8ui_release_vg(z8ui_context_t *ctx, const z8ui_vg_ops_t *vg);
+void z8ui_detach_vg(z8ui_context_t *ctx, z8ui_vg_detached_handles_t *out);
+void z8ui_destroy_detached_vg(z8ui_vg_detached_handles_t *h, const z8ui_vg_ops_t *vg);
 void z8ui_deinit(z8ui_context_t *ctx);
 
 #endif /* Z8UI_PORT_H */

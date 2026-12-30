@@ -85,6 +85,10 @@ static FxResult backend_paint(void *ctx_ptr, const ZpPaintTarget *target)
     z8ui_vg_ops_t vg;
     z8ui_vg_ops_from_zp_vg(&vg, target->vg);
 
+    if (bctx->detached_vg) {
+        z8ui_destroy_detached_vg(bctx->detached_vg, &vg);
+    }
+
     if (bctx->release_vg_pending) {
         z8ui_release_vg(&bctx->ui, &vg);
         bctx->release_vg_pending = 0u;

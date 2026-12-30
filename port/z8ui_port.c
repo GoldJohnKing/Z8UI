@@ -209,6 +209,20 @@ void z8ui_release_vg(z8ui_context_t *ctx, const z8ui_vg_ops_t *vg)
     z8ui_draw_openvg_release_vg(ctx->draw_unit, vg);
 }
 
+void z8ui_detach_vg(z8ui_context_t *ctx, z8ui_vg_detached_handles_t *out)
+{
+    if (!ctx || !ctx->initialized || !ctx->draw_unit || !out) {
+        return;
+    }
+    z8ui_port_bind_context(ctx);
+    z8ui_draw_openvg_detach_vg(ctx->draw_unit, out);
+}
+
+void z8ui_destroy_detached_vg(z8ui_vg_detached_handles_t *h, const z8ui_vg_ops_t *vg)
+{
+    z8ui_draw_openvg_destroy_detached(h, vg);
+}
+
 void z8ui_deinit(z8ui_context_t *ctx)
 {
     if (!ctx || !ctx->initialized) {

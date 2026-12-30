@@ -1221,6 +1221,78 @@ void z8ui_draw_openvg_release_vg(z8ui_vg_draw_unit_t *u, const z8ui_vg_ops_t *vg
     u->vg_handles_ready = 0u;
 }
 
+void z8ui_draw_openvg_detach_vg(z8ui_vg_draw_unit_t *u, z8ui_vg_detached_handles_t *out)
+{
+    if (!u || !out) {
+        return;
+    }
+    for (uint32_t i = 0u; i < Z8UI_VG_IMG_CACHE_SLOTS; ++i) {
+        if (u->img_cache[i].used && u->img_cache[i].handle) {
+            if (out->image_count < Z8UI_VG_IMG_CACHE_SLOTS) {
+                out->images[out->image_count++] = u->img_cache[i].handle;
+            }
+        }
+        u->img_cache[i].handle = 0u;
+        u->img_cache[i].used = 0u;
+    }
+    if (u->scratch_path) {
+        if (out->path_count < 2u) {
+            out->paths[out->path_count++] = u->scratch_path;
+        }
+        u->scratch_path = 0u;
+    }
+    if (u->fill_paint) {
+        if (out->paint_count < 4u) {
+            out->paints[out->paint_count++] = u->fill_paint;
+        }
+        u->fill_paint = 0u;
+    }
+    if (u->stroke_paint) {
+        if (out->paint_count < 4u) {
+            out->paints[out->paint_count++] = u->stroke_paint;
+        }
+        u->stroke_paint = 0u;
+    }
+    u->vg_handles_ready = 0u;
+}
+
+void z8ui_draw_openvg_destroy_detached(z8ui_vg_detached_handles_t *h, const z8ui_vg_ops_t *vg)
+{
+    if (!h || !vg) {
+        return;
+    }
+    if (vg->vgDestroyImage) {
+        uint32_t n = (h->image_count <= Z8UI_VG_IMG_CACHE_SLOTS) ? h->image_count : Z8UI_VG_IMG_CACHE_SLOTS;
+        for (uint32_t i = 0u; i < n; ++i) {
+            if (h->images[i]) {
+                vg->vgDestroyImage(h->images[i]);
+                h->images[i] = 0u;
+            }
+        }
+    }
+    h->image_count = 0u;
+    if (vg->vgDestroyPath) {
+        uint32_t n = (h->path_count <= 2u) ? h->path_count : 2u;
+        for (uint32_t i = 0u; i < n; ++i) {
+            if (h->paths[i]) {
+                vg->vgDestroyPath(h->paths[i]);
+                h->paths[i] = 0u;
+            }
+        }
+    }
+    h->path_count = 0u;
+    if (vg->vgDestroyPaint) {
+        uint32_t n = (h->paint_count <= 4u) ? h->paint_count : 4u;
+        for (uint32_t i = 0u; i < n; ++i) {
+            if (h->paints[i]) {
+                vg->vgDestroyPaint(h->paints[i]);
+                h->paints[i] = 0u;
+            }
+        }
+    }
+    h->paint_count = 0u;
+}
+
 void z8ui_draw_openvg_set_rotation(z8ui_vg_draw_unit_t *u, uint16_t rot_deg)
 {
     if (!u) return;

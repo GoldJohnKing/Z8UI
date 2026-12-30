@@ -28,6 +28,17 @@ typedef struct {
 
 typedef struct z8ui_vg_draw_unit_s z8ui_vg_draw_unit_t;
 
+/* Orphaned OpenVG handles extracted before LVGL teardown outside a VG context,
+ * to be destroyed deterministically on the next valid OpenVG paint/release call. */
+typedef struct {
+    uint32_t paths[2];
+    uint32_t path_count;
+    uint32_t paints[4];
+    uint32_t paint_count;
+    uint32_t images[Z8UI_VG_IMG_CACHE_SLOTS];
+    uint32_t image_count;
+} z8ui_vg_detached_handles_t;
+
 typedef struct {
     uint32_t draw_tasks;
     uint32_t fill_tasks;
@@ -55,6 +66,8 @@ int z8ui_draw_openvg_end_frame(z8ui_vg_draw_unit_t *u);
 /* Destroy all retained VGPath, VGPaint, and cached VGImage handles.
  * Must be called while a valid OpenVG context is active before page teardown. */
 void z8ui_draw_openvg_release_vg(z8ui_vg_draw_unit_t *u, const z8ui_vg_ops_t *vg);
+void z8ui_draw_openvg_detach_vg(z8ui_vg_draw_unit_t *u, z8ui_vg_detached_handles_t *out);
+void z8ui_draw_openvg_destroy_detached(z8ui_vg_detached_handles_t *h, const z8ui_vg_ops_t *vg);
 
 /* Configure logical-to-physical rotation (0, 90 CW, or 270 CCW degrees). */
 void z8ui_draw_openvg_set_rotation(z8ui_vg_draw_unit_t *u, uint16_t rot_deg);

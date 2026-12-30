@@ -13,13 +13,21 @@
 #include <stdint.h>
 
 #if defined(Z8_UI_DIRECT_PAINT) && Z8_UI_DIRECT_PAINT
+#include "z8ui_entry_abi.h"
 #include "z8ui_backend.h"
 #include "z8ui_font.h"
 #include "z8ui_z8ext_bridge.h"
 #include "z8ui_face_lvgl.h"
 
-#define Z8UI_ENTRY_MAGIC   0x4955385Au /* "Z8UI" in little-endian */
-#define Z8UI_ENTRY_VERSION 1u
+#define Z8UI_ENTRY_MAGIC   Z8UI_ENTRY_ABI_MAGIC
+#define Z8UI_ENTRY_VERSION Z8UI_ENTRY_ABI_VERSION
+
+enum {
+    Z8UI_OWNER_IDLE      = 0u,
+    Z8UI_OWNER_MENU_BUSY = 1u,
+    Z8UI_OWNER_MENU      = 2u,
+    Z8UI_OWNER_FACE_BUSY = 3u
+};
 
 /* Single-source-of-truth model provider implemented by host firmware.
  * Returns 0 on success, 1 if safe_bypass is active, or <0 on error. */
@@ -55,6 +63,9 @@ typedef struct {
     z8ui_face_view_t       face_view;
     z8ui_face_model_t      face_model;
     _Alignas(16) uint8_t   lvgl_pool[LV_MEM_SIZE];
+    /* Tail fields preserved across z8ui_host_open() reset (never zeroed mid-transition). */
+    z8ui_vg_detached_handles_t detached_vg;
+    uint8_t                owner_state;
 } z8ui_overlay_host_t;
 _Static_assert(offsetof(z8ui_overlay_host_t, native) == 0u, "z8ui_overlay_host_t.native must be at offset 0");
 
@@ -144,94 +155,31 @@ int z8ui_host_prepare_face_overlay(z8ui_overlay_host_t *host,
                                    uint32_t status, uint32_t vw, uint32_t vh,
                                    uint16_t rot_deg, uint8_t *out_clear_transp);
 
-/* Pure read-only entry table placed at offset 0 of the Z8UI ROM bank. */
+/* Pure read-only entry table placed in .z8ui.entry (auto-placed in feature_zone).
+ * Instantiated from the shared Z8UI_ENTRY_TABLE_FIELDS macro in core/ui/z8ui_entry_abi.h. */
 typedef struct {
-    uint32_t magic;
-    uint32_t version;
-    uint32_t struct_size;
-    uint32_t host_bytes;
-    uint32_t context_bytes;
-    uint32_t backend_bytes;
-    uint32_t controller_bytes;
-    uint32_t zp_native_bytes;
-    uint32_t zp_session_bytes;
-    uint32_t reserved0;
-
-    const ZpBackend *zp_backend;
-    int (*view_is_config)(uint32_t view_id);
-
-    FxResult (*host_open)(z8ui_overlay_host_t *host,
-                          void *page,
-                          const ZpOutput *output,
-                          uint32_t initial_view,
-                          uint32_t lang,
-                          void (*read_snapshot)(void *user_data, ExtSnapshot *out),
-                          void *user_data);
-    FxResult (*host_sync)(z8ui_overlay_host_t *host);
-    FxResult (*host_sync_state)(z8ui_overlay_host_t *host,
-                                uint32_t view_id,
-                                uint32_t lang,
-                                uint32_t focus_row);
-    FxResult (*host_input)(z8ui_overlay_host_t *host, ZpEvent ev);
-    FxResult (*host_input_page)(z8ui_overlay_host_t *host, const z8ui_page_input_t *in);
-    FxResult (*host_close)(z8ui_overlay_host_t *host);
-
-    int (*ctrl_init)(z8ui_menu_controller_t *ctrl,
-                     z8ui_context_t *ui,
-                     uint32_t initial_page,
-                     uint32_t lang,
-                     void (*read_snapshot)(void *user_data, ExtSnapshot *out),
-                     void *user_data);
-    int (*ctrl_sync)(z8ui_menu_controller_t *ctrl);
-    int (*ctrl_input)(z8ui_menu_controller_t *ctrl, const z8ui_page_input_t *in);
-    void (*ctrl_deinit)(z8ui_menu_controller_t *ctrl);
-    z8ui_page_input_t (*input_from_zp)(ZpEvent ev);
-    void (*request_repaint)(z8ui_backend_ctx_t *bctx, ZpNative *native);
-
-    int (*zp_open)(ZpSession *s, const ZpPlugin *plugin, const ZpView *view);
-    void (*zp_close)(ZpSession *s);
-    FxResult (*zp_native_retarget)(ZpNative *n, ZpSession *s,
-                                   const ZpView *old, const ZpOutput *next);
-    FxResult (*zp_native_set_backend)(ZpNative *n, const ZpBackend *b, void *ctx);
-    FxResult (*zp_native_present)(ZpNative *n, void *page, ZpSession *s,
-                                  const ZpView *view, uint32_t now_ms);
-    FxResult (*zp_native_release)(ZpNative *n);
-    void (*zp_native_request)(ZpNative *n);
-    uint32_t (*zp_native_wait)(const ZpNative *n, uint32_t now, uint32_t stock);
-
-    /* Appended after offset 208 (preserves all existing ABI offsets 0..208). */
-    FxResult (*host_set_fonts)(z8ui_overlay_host_t *host,
-                               const z8ui_font_provider_t *title_prov,
-                               int32_t title_lh, int32_t title_bl,
-                               const z8ui_font_provider_t *body_prov,
-                               int32_t body_lh, int32_t body_bl,
-                               const z8ui_font_provider_t *small_prov,
-                               int32_t small_lh, int32_t small_bl);
-    FxResult (*host_set_provider)(z8ui_overlay_host_t *host,
-                                  const z8ui_page_provider_t *provider);
-    uint32_t (*host_get_focus)(const z8ui_overlay_host_t *host);
-    int      (*host_is_modal_open)(const z8ui_overlay_host_t *host);
-    FxResult (*host_set_alert)(z8ui_overlay_host_t *host,
-                               const char *title_utf8,
-                               const char *body_utf8);
-    FxResult (*host_view_input)(z8ui_overlay_host_t *host,
-                                const z8ui_page_input_t *in);
-    size_t   (*utf16_to_utf8)(char *dst, size_t dst_cap, const uint16_t *src);
-    z8ui_face_model_t *(*host_face_model_buf)(z8ui_overlay_host_t *host);
-    FxResult (*host_paint_face_overlay)(z8ui_overlay_host_t *host,
-                                        const z8ui_vg_ops_t *vg,
-                                        int32_t vp_x, int32_t vp_y,
-                                        int32_t vp_w, int32_t vp_h,
-                                        int32_t surf_h,
-                                        uint8_t clear_transp);
-    FxResult (*host_release_face_overlay)(z8ui_overlay_host_t *host,
-                                          const z8ui_vg_ops_t *vg);
-    int (*host_prepare_face_overlay)(z8ui_overlay_host_t *host,
-                                     uint32_t status, uint32_t vw, uint32_t vh,
-                                     uint16_t rot_deg, uint8_t *out_clear_transp);
-    void (*host_set_defer_open)(z8ui_overlay_host_t *host, uint8_t defer, uint32_t initial_focus);
-    int  (*host_is_defer_pending)(const z8ui_overlay_host_t *host);
+    Z8UI_ENTRY_TABLE_FIELDS(
+        FxResult, z8ui_overlay_host_t, ZpOutput, ZpBackend, ZpNative, ZpSession,
+        ZpPlugin, ZpView, ExtSnapshot, z8ui_menu_controller_t, z8ui_context_t,
+        z8ui_backend_ctx_t, z8ui_font_provider_t, z8ui_page_provider_t,
+        z8ui_page_input_t, z8ui_face_model_t, z8ui_vg_ops_t,
+        FxResult (*host_input)(z8ui_overlay_host_t *host, ZpEvent ev),
+        z8ui_page_input_t (*input_from_zp)(ZpEvent ev));
 } z8ui_entry_table_t;
+
+_Static_assert(sizeof(z8ui_entry_table_t) == sizeof(Z8UiEntryTableAbi), "Z8UI entry table ABI size mismatch");
+_Static_assert(offsetof(z8ui_entry_table_t, host_open) == offsetof(Z8UiEntryTableAbi, host_open), "host_open ABI");
+_Static_assert(offsetof(z8ui_entry_table_t, host_close) == offsetof(Z8UiEntryTableAbi, host_close), "host_close ABI");
+_Static_assert(offsetof(z8ui_entry_table_t, zp_native_wait) == offsetof(Z8UiEntryTableAbi, zp_native_wait), "zp_native_wait ABI");
+_Static_assert(offsetof(z8ui_entry_table_t, host_set_fonts) == offsetof(Z8UiEntryTableAbi, host_set_fonts), "host_set_fonts ABI");
+_Static_assert(offsetof(z8ui_entry_table_t, host_paint_face_overlay) == offsetof(Z8UiEntryTableAbi, host_paint_face_overlay), "paint_face ABI");
+_Static_assert(offsetof(z8ui_entry_table_t, host_is_defer_pending) == offsetof(Z8UiEntryTableAbi, host_is_defer_pending), "defer_pending ABI");
+_Static_assert(sizeof(ZpOutput) == sizeof(Z8UiAbiOutput), "ZpOutput ABI size");
+_Static_assert(sizeof(z8ui_font_provider_t) == sizeof(Z8UiAbiFontProvider), "font_provider ABI size");
+_Static_assert(sizeof(z8ui_page_row_t) == sizeof(Z8UiAbiPageRow), "page_row ABI size");
+_Static_assert(sizeof(z8ui_page_model_t) == sizeof(Z8UiAbiPageModel), "page_model ABI size");
+_Static_assert(sizeof(z8ui_page_input_t) == sizeof(Z8UiAbiPageInput), "page_input ABI size");
+_Static_assert(sizeof(z8ui_page_provider_t) == sizeof(Z8UiAbiPageProvider), "page_provider ABI size");
 
 extern const z8ui_entry_table_t z8ui_entry_table;
 
