@@ -26,6 +26,9 @@ int z8ui_view_is_config(uint32_t view_id)
         case VIEW_FACEPRIO:
         case VIEW_AF_OPT:
         case VIEW_AF_MORE:
+#ifdef Z8_BIRD_MENU_AVAILABLE
+        case VIEW_BIRD:
+#endif
         case VIEW_FEATURE:
             return 1;
         /* Explicitly excluded non-config face enrollment UIs. */
@@ -128,6 +131,10 @@ static const char *default_page_title(uint32_t view_id, uint32_t lang)
             return pick_str4(lang, "AF Strategy", "对焦策略", "對焦策略", "AF 方式");
         case VIEW_AF_MORE:
             return pick_str4(lang, "AF Advanced", "对焦高级设置", "對焦進階設定", "AF 詳細設定");
+#ifdef Z8_BIRD_MENU_AVAILABLE
+        case VIEW_BIRD:
+            return pick_str4(lang, "Bird AF settings", "鸟类对焦设置", "鳥類對焦設定", "鳥 AF の設定");
+#endif
         case VIEW_C64_DEL:
             return pick_str4(lang, "Delete C10-64", "删除机内 C10-64", "刪除機內 C10-64", "機内 C10-64 削除");
         case VIEW_LIVE_FORMAT:
@@ -292,12 +299,19 @@ static uint32_t legacy_parent_page(uint32_t view_id)
 {
     if (view_id == VIEW_C64_DEL) return VIEW_C64;
     if (view_id == VIEW_AF_MORE) return VIEW_AF_OPT;
+#ifdef Z8_BIRD_MENU_AVAILABLE
+    if (view_id == VIEW_BIRD) return VIEW_AF_OPT;
+#endif
     return VIEW_ROOT;
 }
 
 static int af_is_grey(const ExtSnapshot *s, uint32_t id)
 {
-    return (id == 2u && s->af_follow_subject) || (s->af_birds && id >= 2u && id <= 8u);
+    return (id == 2u && s->af_follow_subject) || (s->af_birds && id >= 2u && id <= 8u)
+#ifdef Z8_BIRD_MENU_AVAILABLE
+           || (id == 14u && !s->af_bird_on)
+#endif
+        ;
 }
 
 static void build_c64_model(z8ui_page_model_t *m, const ExtSnapshot *s, uint32_t lang)
@@ -441,7 +455,11 @@ static void build_sq_model(z8ui_page_model_t *m, const ExtSnapshot *s, uint32_t 
 
 static void build_af_model(z8ui_page_model_t *m, uint32_t view_id, const ExtSnapshot *s, uint32_t lang)
 {
+#ifdef Z8_BIRD_MENU_AVAILABLE
+    static const uint8_t main_ids[] = { 0u, 13u, 14u, 1u, 11u, 2u, 8u, 4u, 5u, 12u, 10u };
+#else
     static const uint8_t main_ids[] = { 0u, 13u, 1u, 11u, 2u, 8u, 4u, 5u, 12u, 10u };
+#endif
     static const uint8_t more_ids[] = { 0u, 3u, 6u, 7u, 9u };
     const uint8_t *ids = (view_id == VIEW_AF_MORE) ? more_ids : main_ids;
     size_t cnt = (view_id == VIEW_AF_MORE) ? sizeof(more_ids) : sizeof(main_ids);
@@ -461,6 +479,16 @@ static void build_af_model(z8ui_page_model_t *m, uint32_t view_id, const ExtSnap
                          pick_str4(lang, "Bird AF Boost (beta)", "鸟类对焦增强（beta）", "鳥類對焦增強（beta）", "鳥 AF 強化 (beta)"), "",
                          "Enable Bird AF enhancement.");
                 break;
+#ifdef Z8_BIRD_MENU_AVAILABLE
+            case 14u:
+                push_row(m, 14u, Z8UI_ROW_LINK, st, 0u,
+                         pick_str4(lang, "Bird AF settings", "鸟类对焦设置", "鳥類對焦設定", "鳥 AF の設定"), "",
+                         pick_str4(lang, "Flight shutter threshold, VR by tier, Dynamic-area AF and FTZ limiter.",
+                                   "飞版的快门挡位、飞版和静版各自的减震、多点识别与 FTZ 限位器。",
+                                   "飛版的快門檔位、飛版和靜版各自的減震、多點識別與 FTZ 限位器。",
+                                   "飛行とみなす速度、飛行時と静止時の手ブレ補正、ダイナミックエリア AF、FTZ のフォーカスリミッター。"));
+                break;
+#endif
             case 1u:
                 push_row(m, 1u, Z8UI_ROW_TOGGLE, Z8UI_ROW_SHOW, s->af_master_on ? 1u : 0u,
                          pick_str4(lang, "AF Optimization", "AI 对焦优化总开关", "AI 對焦最佳化總開關", "AI AF 最適化"), "",
@@ -533,6 +561,39 @@ static void build_af_model(z8ui_page_model_t *m, uint32_t view_id, const ExtSnap
         }
     }
 }
+
+#ifdef Z8_BIRD_MENU_AVAILABLE
+static void build_bird_model(z8ui_page_model_t *m, const ExtSnapshot *s, uint32_t lang)
+{
+    static const char *const speeds[15] = {
+        "Always flight", "1/500", "1/640", "1/800", "1/1000", "1/1250",
+        "1/1600", "1/2000", "1/2500", "1/3200", "1/4000", "1/5000",
+        "1/6400", "1/8000", "Never flight"
+    };
+    static const char *const vrs[4] = { "Off", "VR off", "Normal", "Sport" };
+    uint8_t st = s->af_bird_on ? Z8UI_ROW_SHOW : Z8UI_ROW_GREY;
+    push_row(m, 0u, Z8UI_ROW_BACK, Z8UI_ROW_SHOW, 0u,
+             pick_str4(lang, "< Back", "< 返回上一级", "< 返回上一層", "< 戻る"), "", "");
+    uint32_t fl = (s->af_bird.flight & Z8_BIRD_FLIGHT_ALWAYS) ? 0u :
+                  (s->af_bird.flight & Z8_BIRD_FLIGHT_NEVER)  ? 14u :
+                  (s->af_bird.flight && s->af_bird.flight <= Z8_BIRD_SPEEDS) ? s->af_bird.flight : (Z8_BIRD_SPEED_1250 + 1u);
+    push_row(m, 1u, Z8UI_ROW_CHOICE, st, 0u,
+             pick_str4(lang, "Flight from", "飞版对焦挡位", "飛版對焦檔位", "飛行モードにする速度"),
+             speeds[fl], "");
+    push_row(m, 2u, Z8UI_ROW_CHOICE, st, 0u,
+             pick_str4(lang, "VR while perched", "静版减震", "靜版減震", "静止時の手ブレ補正"),
+             vrs[s->af_bird.vr & 3u], "");
+    push_row(m, 3u, Z8UI_ROW_CHOICE, st, 0u,
+             pick_str4(lang, "VR in flight", "飞版减震", "飛版減震", "飛行時の手ブレ補正"),
+             vrs[(s->af_bird.vr >> 2) & 3u], "");
+    push_row(m, 4u, Z8UI_ROW_TOGGLE, st, !(s->af_bird.switches & Z8_BIRD_DYNAMIC_OFF) ? 1u : 0u,
+             pick_str4(lang, "Birds in Dynamic S/M/L", "解锁多点SML识别", "解鎖多點SML識別", "ダイナミック S/M/L で鳥認識"),
+             "", "");
+    push_row(m, 5u, Z8UI_ROW_TOGGLE, st, (s->af_bird.switches & Z8_BIRD_LIMITER_ON) ? 1u : 0u,
+             pick_str4(lang, "FTZ focus limiter", "解锁FTZ限位器", "解鎖FTZ限位器", "FTZ フォーカスリミッター"),
+             "", "");
+}
+#endif
 
 static void build_faceprio_config_model(z8ui_page_model_t *m, const ExtSnapshot *s, uint32_t lang)
 {
@@ -635,6 +696,9 @@ static uint32_t press_legacy_config(z8ui_menu_controller_t *ctrl, uint16_t row_i
         case VIEW_AF_MORE:
             if (af_is_grey(s, row_id)) return Z8UI_STAY;
             if (row_id == 10u) return VIEW_AF_MORE;
+#ifdef Z8_BIRD_MENU_AVAILABLE
+            if (row_id == 14u) return VIEW_BIRD;
+#endif
             if (row_id == 11u) { ext_cfg_follow_subject(!s->af_follow_subject); }
             else if (row_id == 13u) { ext_cfg_bird_af(!s->af_bird_on); }
             else if (row_id == 1u) {
@@ -780,6 +844,9 @@ int z8ui_menu_controller_sync(z8ui_menu_controller_t *ctrl)
             case VIEW_SQ:       build_sq_model(model, snap, ctrl->lang); break;
             case VIEW_AF_OPT:
             case VIEW_AF_MORE:  build_af_model(model, ctrl->current_page, snap, ctrl->lang); break;
+#ifdef Z8_BIRD_MENU_AVAILABLE
+            case VIEW_BIRD:     build_bird_model(model, snap, ctrl->lang); break;
+#endif
             case VIEW_FACEPRIO: build_faceprio_config_model(model, snap, ctrl->lang); break;
             default:
                 ctrl->non_config_requested = 1u;

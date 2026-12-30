@@ -227,15 +227,20 @@ int main(void)
     z8ui_page_view_set_focus(&ctrl->view, 0u); /* Bird AF */
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.af_bird_on == 1u);
-    z8ui_page_view_set_focus(&ctrl->view, 2u); /* Follow Subject -> greys out Preset (row 3) */
+#ifdef Z8_BIRD_MENU_AVAILABLE
+    const uint32_t af_shift = 1u;
+#else
+    const uint32_t af_shift = 0u;
+#endif
+    z8ui_page_view_set_focus(&ctrl->view, 2u + af_shift); /* Follow Subject -> greys out Preset */
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.af_follow_subject == 1u);
-    assert(ctrl->view.slots[3].state == Z8UI_ROW_GREY);
+    assert(ctrl->view.slots[3u + af_shift].state == Z8UI_ROW_GREY);
     uint32_t preset_before = g_sim.snap.af_preset;
-    z8ui_page_view_set_focus(&ctrl->view, 3u);
+    z8ui_page_view_set_focus(&ctrl->view, 3u + af_shift);
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.af_preset == preset_before); /* grey row blocked */
-    z8ui_page_view_set_focus(&ctrl->view, 8u); /* Advanced AF link -> VIEW_AF_MORE */
+    z8ui_page_view_set_focus(&ctrl->view, 8u + af_shift); /* Advanced AF link -> VIEW_AF_MORE */
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(ctrl->current_page == VIEW_AF_MORE);
     z8ui_page_view_set_focus(&ctrl->view, 0u); /* Sticky Lock */
@@ -254,6 +259,22 @@ int main(void)
     z8ui_page_view_set_focus(&ctrl->view, 4u); /* Auto-Learn */
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(g_sim.snap.fp_auto_learn_on == 1u);
+
+#ifdef Z8_BIRD_MENU_AVAILABLE
+    /* 6b. Bird AF settings submenu (VIEW_BIRD): gray when off, active when on. */
+    assert(z8ui_view_is_config(VIEW_BIRD) == 1);
+    g_sim.snap.af_bird_on = 0u;
+    ctrl->current_page = VIEW_BIRD;
+    assert(z8ui_menu_controller_sync(ctrl) == 0);
+    assert(ctrl->scratch_model.page_id == VIEW_BIRD);
+    assert(ctrl->scratch_model.count == 5u);
+    assert(ctrl->scratch_model.rows[0].state == Z8UI_ROW_GREY);
+    g_sim.snap.af_bird_on = 1u;
+    assert(z8ui_menu_controller_sync(ctrl) == 0);
+    assert(ctrl->scratch_model.rows[0].kind == Z8UI_ROW_CHOICE && ctrl->scratch_model.rows[0].state == Z8UI_ROW_SHOW);
+    assert(ctrl->scratch_model.rows[3].kind == Z8UI_ROW_TOGGLE && ctrl->scratch_model.rows[3].checked == 1u);
+    assert(ctrl->scratch_model.rows[4].kind == Z8UI_ROW_TOGGLE && ctrl->scratch_model.rows[4].checked == 0u);
+#endif
 
     /* 7. Non-config view request cleanly returns -2 for native handoff. */
     ctrl->current_page = VIEW_PHOTO_SOURCE;
