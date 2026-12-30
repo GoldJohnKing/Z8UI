@@ -103,6 +103,15 @@ int z8ui_init(z8ui_context_t *ctx,
         return -1;
     }
 
+    /* lv_display_create() sets bottom_layer bg_opa=255 (default white) when
+     * LV_COLOR_FORMAT_DEFAULT has no alpha channel. Keep it transparent so
+     * LV_OPA_TRANSP LiveView overlays (Guide, Enrollment HUD) never get painted
+     * over with an opaque white backdrop while keeping dummy_buf untouched. */
+    lv_obj_t *bottom_layer = lv_display_get_layer_bottom(ctx->disp);
+    if (bottom_layer) {
+        lv_obj_set_style_bg_opa(bottom_layer, LV_OPA_TRANSP, 0);
+    }
+
     lv_display_set_user_data(ctx->disp, ctx);
     lv_display_set_flush_cb(ctx->disp, z8ui_flush_cb);
     /* Direct-command OpenVG draw unit does not write into a software pixel buffer.

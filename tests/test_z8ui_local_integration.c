@@ -651,8 +651,27 @@ int main(void)
         strcpy(fm->u.guide.hint, "Hold steady");
         strcpy(fm->u.guide.footer_hint, "[Shutter] Capture");
         uint32_t clears_before = g_mock_vg.clear_calls;
+        g_mock_vg.draw_count = 0u;
         assert(tbl->host_paint_face_overlay(host, &vg_ops, 0, 0, 720, 480, 480, 1u) == FX_OK);
         assert(g_mock_vg.clear_calls == clears_before + 1u);
+        assert(lv_obj_get_style_bg_opa(lv_display_get_layer_bottom(host->backend.ui.disp), 0) == LV_OPA_TRANSP);
+        /* Center viewfinder pixel (360, 240) MUST stay 100% transparent (no bottom_layer white fill). */
+        for (uint32_t di = 0u; di < g_mock_vg.draw_count; ++di) {
+            const mock_vg_draw_rec_t *dr = &g_mock_vg.draws[di];
+            if (dr->kind == 2u) {
+                float sx, sy, tx, ty;
+                memcpy(&sx, &dr->image_mtx_f32[0], sizeof(float));
+                memcpy(&sy, &dr->image_mtx_f32[4], sizeof(float));
+                memcpy(&tx, &dr->image_mtx_f32[6], sizeof(float));
+                memcpy(&ty, &dr->image_mtx_f32[7], sizeof(float));
+                float iw = (float)g_mock_vg.image_w[dr->image_handle];
+                float ih = (float)g_mock_vg.image_h[dr->image_handle];
+                float x0 = tx, x1 = tx + sx * iw;
+                float y0 = ty, y1 = ty + sy * ih;
+                int covers_center = (x0 <= 360.0f && x1 >= 360.0f && y0 <= 240.0f && y1 >= 240.0f);
+                assert(!covers_center);
+            }
+        }
         z8ui_vg_stats_t st1, st2;
         z8ui_draw_openvg_get_stats(host->backend.ui.draw_unit, &st1);
         for (int rep = 0; rep < 5; ++rep) {

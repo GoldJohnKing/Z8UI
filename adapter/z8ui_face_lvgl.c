@@ -551,6 +551,10 @@ int z8ui_face_view_sync(z8ui_face_view_t *view, const z8ui_face_model_t *model)
 
     int transp = (model->kind == Z8UI_FACE_SCENE_GUIDE ||
                   model->kind == Z8UI_FACE_SCENE_ENROLL_HUD);
+    lv_obj_t *bot = lv_display_get_layer_bottom(view->ui->disp);
+    if (bot) {
+        lv_obj_set_style_bg_opa(bot, LV_OPA_TRANSP, 0);
+    }
     lv_obj_set_style_bg_color(scr, lv_color_hex(NK_BG_BLACK), 0);
     lv_obj_set_style_bg_opa(scr, transp ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(scr, 0, 0);
