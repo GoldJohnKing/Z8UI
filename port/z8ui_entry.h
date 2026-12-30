@@ -3,7 +3,7 @@
  * Fixed-address read-only entry table and overlay host for Z8UI ROM bank integration.
  *
  * Placed in section ".z8ui.entry" at the start of the Z8UI ROM bank (currently
- * temporary local bank 0x40A80000..0x40AC0000) so Stage 1 firmware code can
+ * auto-placed feature_zone) so Stage 1 firmware code can
  * discover and validate Z8UI without circular linker dependencies.
  */
 #ifndef Z8UI_ENTRY_H
@@ -56,6 +56,7 @@ typedef struct {
     z8ui_face_model_t      face_model;
     _Alignas(16) uint8_t   lvgl_pool[LV_MEM_SIZE];
 } z8ui_overlay_host_t;
+_Static_assert(offsetof(z8ui_overlay_host_t, native) == 0u, "z8ui_overlay_host_t.native must be at offset 0");
 
 /* Open or retarget a Z8UI overlay host on a native Nikon menu page.
  * Returns FX_OK on success, FX_EMPTY if safe_bypass or non-config view,

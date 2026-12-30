@@ -689,7 +689,12 @@ int main(void)
     assert(g_mock_vg.invalid_handle_errs == 0u);
     assert(g_mock_vg.live_paths == 0u && g_mock_vg.live_paints == 0u && g_mock_vg.live_images == 0u);
 
+    /* Dynamic manifest feature views (VIEW_FEATURE and per-module 0x100+ page IDs) */
+    assert(tbl->view_is_config(VIEW_FEATURE) == 1);
+    assert(tbl->view_is_config(0x100u) == 1);
+    assert(tbl->view_is_config(0x101u) == 1);
+
     free(host);
-    printf("[PASS] test_z8ui_local_integration (entry table + overlay host + LCD/EVF + LUT/AF + non-config + safe_bypass + FX_BUSY)\n");
+    printf("[PASS] test_z8ui_local_integration (entry table + overlay host + LCD/EVF + LUT/AF + non-config + safe_bypass + FX_BUSY + VIEW_FEATURE)\n");
     return 0;
 }

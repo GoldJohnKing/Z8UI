@@ -12,6 +12,9 @@ enum { Z8UI_C64_DEL_PAGE_SIZE = 10u };
 
 int z8ui_view_is_config(uint32_t view_id)
 {
+    if (view_id >= 0x100u) {
+        return 1; /* Per-module VIEW_FEATURE page IDs (0x100 + feature_index) */
+    }
     if (z8ui_page(view_id) != NULL) {
         return 1;
     }
@@ -23,6 +26,7 @@ int z8ui_view_is_config(uint32_t view_id)
         case VIEW_FACEPRIO:
         case VIEW_AF_OPT:
         case VIEW_AF_MORE:
+        case VIEW_FEATURE:
             return 1;
         /* Explicitly excluded non-config face enrollment UIs. */
         case VIEW_FACE_LIST:
@@ -777,7 +781,9 @@ int z8ui_menu_controller_sync(z8ui_menu_controller_t *ctrl)
             case VIEW_AF_OPT:
             case VIEW_AF_MORE:  build_af_model(model, ctrl->current_page, snap, ctrl->lang); break;
             case VIEW_FACEPRIO: build_faceprio_config_model(model, snap, ctrl->lang); break;
-            default: return -2;
+            default:
+                ctrl->non_config_requested = 1u;
+                return -2;
         }
     }
 
