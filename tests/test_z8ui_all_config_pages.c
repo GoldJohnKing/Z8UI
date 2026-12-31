@@ -172,24 +172,21 @@ int main(void)
     assert(z8ui_menu_controller_input(ctrl, &in_ok) == 0);
     assert(ctrl->current_page == VIEW_C64_DEL);
     assert(ctrl->view.row_count == 11u); /* 10 items + Next Page (no Back row) */
-    /* Verify 1-row lookahead scroll on 11 rows (7 visible, max_top=4):
-     * DOWN to row 6 (last visible) reveals row 7 immediately (scroll_top=1);
-     * JUMP to row 10 -> scroll_top=4; UP through 9..5 keeps scroll_top=4;
-     * UP to row 4 (first visible) immediately reveals row 3 (scroll_top=3). */
-    z8ui_page_view_set_focus(&ctrl->view, 5u);
+    /* The next row shows before the focus reaches the edge: 11 rows, 6 visible, scroll_top at most 5. */
+    z8ui_page_view_set_focus(&ctrl->view, 4u);
     assert(ctrl->view.scroll_top == 0u);
-    z8ui_page_view_set_focus(&ctrl->view, 6u);
+    z8ui_page_view_set_focus(&ctrl->view, 5u);
     assert(ctrl->view.scroll_top == 1u);
     z8ui_page_view_set_focus(&ctrl->view, 10u);
-    assert(ctrl->view.scroll_top == 4u);
+    assert(ctrl->view.scroll_top == 5u);
     z8ui_page_view_set_focus(&ctrl->view, 9u);
-    assert(ctrl->view.scroll_top == 4u);
+    assert(ctrl->view.scroll_top == 5u);
+    z8ui_page_view_set_focus(&ctrl->view, 6u);
+    assert(ctrl->view.scroll_top == 5u);
     z8ui_page_view_set_focus(&ctrl->view, 5u);
     assert(ctrl->view.scroll_top == 4u);
     z8ui_page_view_set_focus(&ctrl->view, 4u);
     assert(ctrl->view.scroll_top == 3u);
-    z8ui_page_view_set_focus(&ctrl->view, 3u);
-    assert(ctrl->view.scroll_top == 2u);
     /* First press arms deletion, second press deletes slot idx=9. */
     z8ui_page_view_set_focus(&ctrl->view, 0u);
     assert(ctrl->view.scroll_top == 0u);

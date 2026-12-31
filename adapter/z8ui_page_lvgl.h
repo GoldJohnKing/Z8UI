@@ -35,17 +35,26 @@ typedef struct {
     uint8_t kind;     /* z8ui_row_kind_t */
     uint8_t state;    /* z8ui_row_state_t */
     uint8_t checked;  /* 0 or 1 (TOGGLE / PICK) */
+    uint8_t tile;     /* 1..5 draws the coloured section letter a..e; 0 draws none */
+    char code[4];     /* setting number in front of the label, e.g. "a1" */
     char label[Z8UI_PAGE_LABEL_MAX];
     char value[Z8UI_PAGE_VALUE_MAX];
     char help[Z8UI_PAGE_HELP_MAX];
 } z8ui_page_row_t;
 
+typedef enum {
+    Z8UI_PAGE_LIST = 0,
+    Z8UI_PAGE_NUMBER = 1  /* the rows are the values, lowest first; UP raises the value */
+} z8ui_page_mode_t;
+
 typedef struct {
     uint16_t page_id;
     uint8_t count;
+    uint8_t mode;        /* z8ui_page_mode_t */
+    uint8_t has_back;    /* draw the back arrow */
+    uint8_t title_tile;  /* section letter next to the title, like z8ui_page_row_t.tile */
+    char hint[Z8UI_PAGE_HELP_MAX]; /* fixed text for the help strip; empty follows the focused row */
     char title[Z8UI_PAGE_LABEL_MAX];
-    char footer_hint[Z8UI_PAGE_LABEL_MAX];
-    char footer_status[Z8UI_PAGE_VALUE_MAX];
     char help_close_hint[32];
     z8ui_page_row_t rows[Z8UI_PAGE_MAX_ROWS];
 } z8ui_page_model_t;
@@ -85,40 +94,49 @@ typedef struct {
 
 typedef struct {
     lv_obj_t *row_obj;
+    lv_obj_t *tile_obj;    /* section letter */
+    lv_obj_t *code_obj;    /* setting number */
     lv_obj_t *label_obj;
-    lv_obj_t *right_group; /* optional right flex group for TOGGLE / LINK */
-    lv_obj_t *right_obj;   /* value label or ON/OFF label */
-    lv_obj_t *chevron_obj; /* '>' indicator for LINK rows */
-    lv_obj_t *switch_obj;  /* lv_switch for TOGGLE rows or radio dot for PICK rows */
+    lv_obj_t *right_obj;   /* value */
+    lv_obj_t *chevron_obj; /* arrow of rows that open something */
+    lv_obj_t *switch_obj;  /* lv_switch of a TOGGLE row, tick of a PICK row */
     uint8_t kind;
     uint8_t state;
     uint8_t checked;
+    uint8_t tile;
     uint16_t id;
+    char cached_code[4];
     char cached_label[Z8UI_PAGE_LABEL_MAX];
     char cached_value[Z8UI_PAGE_VALUE_MAX];
 } z8ui_row_slot_t;
+
+#define Z8UI_PAGE_MAX_SEGMENTS 12u
 
 typedef struct {
     z8ui_context_t *ui;
     const lv_font_t *font_title;
     const lv_font_t *font_body;
     const lv_font_t *font_small;
+    const lv_font_t *font_big;   /* digits of the number screen; NULL uses font_title */
 
     lv_obj_t *root;
     lv_obj_t *header;
+    lv_obj_t *title_tile;
     lv_obj_t *title_lbl;
-    lv_obj_t *counter_lbl;
     lv_obj_t *help_pill;
     lv_obj_t *help_pill_lbl;
     lv_obj_t *back_btn;
-    lv_obj_t *back_btn_lbl;
     lv_obj_t *body;
     lv_obj_t *list;
     lv_obj_t *scrollbar;
     lv_obj_t *scroll_thumb;
-    lv_obj_t *footer;
-    lv_obj_t *footer_hint_lbl;
-    lv_obj_t *footer_status_lbl;
+    lv_obj_t *number;
+    lv_obj_t *number_lbl;
+    lv_obj_t *number_lo;
+    lv_obj_t *number_hi;
+    lv_obj_t *segments[Z8UI_PAGE_MAX_SEGMENTS];
+    lv_obj_t *strip;
+    lv_obj_t *strip_lbl;
     lv_obj_t *help_scrim;
     lv_obj_t *help_panel;
     lv_obj_t *help_title_lbl;
@@ -127,14 +145,18 @@ typedef struct {
 
     z8ui_row_slot_t slots[Z8UI_PAGE_MAX_ROWS];
     char cached_title[Z8UI_PAGE_LABEL_MAX];
-    char cached_footer_hint[Z8UI_PAGE_LABEL_MAX];
-    char cached_footer_status[Z8UI_PAGE_VALUE_MAX];
+    char cached_hint[Z8UI_PAGE_HELP_MAX];
+    char strip_text[Z8UI_PAGE_HELP_MAX];
+    char help_text[Z8UI_PAGE_HELP_MAX];
     char cached_help_close[32];
     char cached_help[Z8UI_PAGE_MAX_ROWS][Z8UI_PAGE_HELP_MAX];
     uint16_t page_id;
     uint8_t row_count;
     uint8_t focus_idx;
     uint8_t scroll_top;
+    uint8_t mode;
+    uint8_t has_back;
+    uint8_t title_tile_idx;
     uint8_t help_visible;
     uint8_t alert_visible;
     uint8_t created;
@@ -153,6 +175,9 @@ void z8ui_page_view_set_fonts(z8ui_page_view_t *view,
                               const lv_font_t *font_title,
                               const lv_font_t *font_body,
                               const lv_font_t *font_small);
+
+/* Attach the optional font of the number screen. */
+void z8ui_page_view_set_big_font(z8ui_page_view_t *view, const lv_font_t *font_big);
 
 /* Incrementally sync LVGL widgets to match the latest model. */
 void z8ui_page_view_sync(z8ui_page_view_t *view, const z8ui_page_model_t *model);

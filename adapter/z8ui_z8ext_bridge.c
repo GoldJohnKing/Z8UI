@@ -116,35 +116,35 @@ static const char *default_page_title(uint32_t view_id, uint32_t lang)
         case VIEW_LIVE:
             return pick_str4(lang, "Live Photo", "实况照片", "實況照片", "ライブフォト");
         case VIEW_FILMSIM:
-            return pick_str4(lang, "Film Sim / HDF", "胶片模拟 / HDF", "膠片模擬 / HDF", "フィルム / HDF");
+            return pick_str4(lang, "Film grain and glow", "胶片颗粒与柔光", "膠片顆粒與柔光", "グレインとグロー");
         case VIEW_LUT:
-            return pick_str4(lang, "3D LUT Grading", "3D LUT 调色", "3D LUT 調色", "3D LUT 調整");
+            return pick_str4(lang, "3D LUT", "3D LUT 调色", "3D LUT 調色", "3D LUT 調整");
         case VIEW_C64:
-            return pick_str4(lang, "C64 Slots", "C64 滤镜槽", "C64 濾鏡槽", "C64 枠");
+            return pick_str4(lang, "Picture Control slots", "优化校准槽位", "優化校準槽位", "ピクチャーコントロール枠");
         case VIEW_DIAG:
-            return pick_str4(lang, "Diagnostics & Reset", "诊断与恢复默认", "系統與恢復預設", "情報と初期化");
+            return pick_str4(lang, "Diagnostics", "诊断信息", "診斷資訊", "診断情報");
         case VIEW_SQ:
-            return pick_str4(lang, "Slow & Quick (S&Q)", "慢与快动作 (S&Q)", "慢與快動作 (S&Q)", "スロー&クイック (S&Q)");
+            return pick_str4(lang, "Slow and quick", "慢与快动作", "慢與快動作", "スロー&クイック");
         case VIEW_FACEPRIO:
-            return pick_str4(lang, "Face Priority & Reg", "人脸优先与注册", "人臉優先與註冊", "顔優先・登録");
+            return pick_str4(lang, "Registered faces", "已注册人脸", "已註冊人臉", "登録した顔");
         case VIEW_AF_OPT:
-            return pick_str4(lang, "AF Strategy", "对焦策略", "對焦策略", "AF 方式");
+            return pick_str4(lang, "AF strategy", "对焦策略", "對焦策略", "AF 方式");
         case VIEW_AF_MORE:
-            return pick_str4(lang, "AF Advanced", "对焦高级设置", "對焦進階設定", "AF 詳細設定");
+            return pick_str4(lang, "Advanced AF", "对焦高级设置", "對焦進階設定", "AF 詳細設定");
 #ifdef Z8_BIRD_MENU_AVAILABLE
         case VIEW_BIRD:
-            return pick_str4(lang, "Bird AF settings", "鸟类对焦设置", "鳥類對焦設定", "鳥 AF の設定");
+            return pick_str4(lang, "Bird AF", "鸟类对焦", "鳥類對焦", "鳥 AF");
 #endif
         case VIEW_C64_DEL:
-            return pick_str4(lang, "Delete C10-64", "删除机内 C10-64", "刪除機內 C10-64", "機内 C10-64 削除");
+            return pick_str4(lang, "Delete slots", "删除槽位", "刪除槽位", "枠を削除");
         case VIEW_LIVE_FORMAT:
-            return pick_str4(lang, "Live Photo Format", "实况照片格式", "實況照片格式", "ライブフォト形式");
+            return pick_str4(lang, "Format", "实况照片格式", "實況照片格式", "ライブフォト形式");
         case VIEW_FACE_LIST:
-            return pick_str4(lang, "Registered People", "已注册人脸", "已註冊人臉列表", "登録リスト");
+            return pick_str4(lang, "People", "已注册人脸", "已註冊人臉列表", "登録リスト");
         case VIEW_FACE_DETAIL:
-            return pick_str4(lang, "Person Details", "人像管理", "人像設定", "人物詳細");
+            return pick_str4(lang, "Person", "人像管理", "人像設定", "人物詳細");
         case VIEW_PHOTO_SOURCE:
-            return pick_str4(lang, "Register Person", "人像注册", "人像註冊", "人物登録");
+            return pick_str4(lang, "Register a person", "人像注册", "人像註冊", "人物登録");
         default:
             return pick_str4(lang, "Z8 Settings", "Z8 设置", "Z8 設定", "Z8 設定");
     }
@@ -156,20 +156,6 @@ void z8ui_fill_page_chrome(z8ui_page_model_t *m, uint32_t page_id, uint32_t lang
     if (m->title[0] == '\0') {
         str_set(m->title, sizeof(m->title), default_page_title(page_id, lang));
     }
-    if (m->footer_hint[0] == '\0') {
-        const char *hint = (page_id == VIEW_ROOT)
-            ? pick_str4(lang,
-                        "[OK] Select   [?] Help   [MENU] Back",
-                        "[OK] 进入/切换   [?] 说明   [MENU] 返回",
-                        "[OK] 進入/切換   [?] 說明   [MENU] 返回",
-                        "[OK] 選択/切替   [?] 説明   [MENU] 戻る")
-            : pick_str4(lang,
-                        "[OK] Toggle/OK   [?] Help   [MENU] Back",
-                        "[OK] 切换/确认   [?] 说明   [MENU] 返回",
-                        "[OK] 切換/確認   [?] 說明   [MENU] 返回",
-                        "[OK] 切替/決定   [?] 説明   [MENU] 戻る");
-        str_set(m->footer_hint, sizeof(m->footer_hint), hint);
-    }
     if (m->help_close_hint[0] == '\0') {
         str_set(m->help_close_hint, sizeof(m->help_close_hint),
                 pick_str4(lang, "[?] Close", "[?] 关闭", "[?] 關閉", "[?] 閉じる"));
@@ -179,28 +165,8 @@ void z8ui_fill_page_chrome(z8ui_page_model_t *m, uint32_t page_id, uint32_t lang
 static void populate_chrome_strings(z8ui_page_model_t *m, uint32_t page_id,
                                     const ExtSnapshot *snap, uint32_t lang)
 {
-    const char *hint = (page_id == VIEW_ROOT)
-        ? pick_str4(lang,
-                    "[OK] Select   [?] Help   [MENU] Back",
-                    "[OK] 进入/切换   [?] 说明   [MENU] 返回",
-                    "[OK] 進入/切換   [?] 說明   [MENU] 返回",
-                    "[OK] 選択/切替   [?] 説明   [MENU] 戻る")
-        : pick_str4(lang,
-                    "[OK] Toggle/OK   [?] Help   [MENU] Back",
-                    "[OK] 切换/确认   [?] 说明   [MENU] 返回",
-                    "[OK] 切換/確認   [?] 說明   [MENU] 返回",
-                    "[OK] 切替/決定   [?] 説明   [MENU] 戻る");
-    str_set(m->footer_hint, sizeof(m->footer_hint), hint);
-
-    const char *status = "";
-    if (snap) {
-        if (snap->active_drive == 2u) {
-            status = pick_str4(lang, "Pure EL1 (B:)", "纯净模式 (B卡)", "純淨模式 (B卡)", "EL1 (B)");
-        } else {
-            status = pick_str4(lang, "Pure EL1 (A:)", "纯净模式 (A卡)", "純淨模式 (A卡)", "EL1 (A)");
-        }
-    }
-    str_set(m->footer_status, sizeof(m->footer_status), status);
+    (void)snap;
+    m->has_back = page_id != VIEW_ROOT;
     str_set(m->help_close_hint, sizeof(m->help_close_hint),
             pick_str4(lang, "[?] Close", "[?] 关闭", "[?] 關閉", "[?] 閉じる"));
 }

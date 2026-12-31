@@ -312,7 +312,6 @@ static int test_prov_build(void *ud, z8ui_page_model_t *m)
     ++pc->calls;
     m->page_id = (uint16_t)pc->page_id;
     strcpy(m->title, "Face List");
-    strcpy(m->footer_hint, "[OK] Select");
     strcpy(m->help_close_hint, "[?] Close");
     m->count = 3u;
     m->rows[0].id = 1u; m->rows[0].kind = Z8UI_ROW_LINK;
@@ -426,18 +425,18 @@ int main(void)
     assert(host->controller.view.font_title == &host->fonts[0]);
     assert(host->controller.view.font_body  == &host->fonts[1]);
     assert(host->controller.view.font_small == &host->fonts[2]);
-    /* Verify 1-row lookahead scrolling through host_sync_state() on VIEW_ROOT (7 visible):
-     * DOWN to row 6 immediately shifts scroll_top to 1 (revealing row 7).
+    /* Verify 1-row lookahead scrolling through host_sync_state() on VIEW_ROOT (6 visible):
+     * DOWN to row 5 immediately shifts scroll_top to 1 (revealing row 6).
      * Jump to last_r -> scroll_top=max_top; UP through (last_r-1)..(max_top+1) keeps max_top;
      * UP to max_top (first visible row) immediately shifts scroll_top to max_top-1 (revealing one above). */
     assert(host->controller.view.row_count >= 9u);
     uint8_t last_r = (uint8_t)(host->controller.view.row_count - 1u);
-    uint8_t max_top = (uint8_t)(host->controller.view.row_count - 7u);
+    uint8_t max_top = (uint8_t)(host->controller.view.row_count - 6u);
     g_now_ms += 50u;
-    assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, 5u) == FX_OK);
+    assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, 4u) == FX_OK);
     assert(host->controller.view.scroll_top == 0u);
     g_now_ms += 50u;
-    assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, 6u) == FX_OK);
+    assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, 5u) == FX_OK);
     assert(host->controller.view.scroll_top == 1u);
     g_now_ms += 50u;
     assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, last_r) == FX_OK);
@@ -466,6 +465,17 @@ int main(void)
     assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, 1u) == FX_OK);
     assert(host->backend.reset_vg_cache_pending == 0u);
     assert(fctx.rast_calls > prev_rast);
+    /* The pages have sizes of their own: number, rows and titles, help. */
+    test_font_counter_t mctx = { 0u, 0u };
+    z8ui_font_provider_t menu[3];
+    for (unsigned i = 0u; i < 3u; ++i) menu[i] = (z8ui_font_provider_t){ test_fake_get_dsc, test_fake_rast, &mctx };
+    const int32_t line_heights[3] = { 112, 29, 23 }, base_lines[3] = { 20, 5, 4 };
+    assert(tbl->host_set_menu_fonts(host, menu, line_heights, base_lines) == FX_OK);
+    g_now_ms += 50u;
+    assert(tbl->host_sync_state(host, VIEW_ROOT, 8u, 0u) == FX_OK);
+    assert(mctx.rast_calls > 0u);
+    assert(host->controller.view.font_body != &host->fonts[1] && host->controller.view.font_body->line_height == 29);
+    assert(tbl->host_set_menu_fonts(host, NULL, NULL, NULL) == FX_OK);
     assert(tbl->host_set_fonts(host, NULL, 0, 0, NULL, 0, 0, NULL, 0, 0) == FX_OK);
 
     /* 6b. Regression: cross-page child widget ordering (ROOT -> C64 -> LIVE -> ROOT). */
@@ -479,7 +489,7 @@ int main(void)
     /* Delete C64 Slot (row 2) must not duplicate '>' in value label. */
     assert(host->controller.view.slots[2].kind == Z8UI_ROW_LINK);
     assert(strcmp(lv_label_get_text(host->controller.view.slots[2].right_obj), "(0)") == 0);
-    assert(strcmp(lv_label_get_text(host->controller.view.slots[2].chevron_obj), ">") == 0);
+    assert(host->controller.view.slots[2].chevron_obj != NULL);
 
     g_now_ms += 50u;
     assert(tbl->host_sync_state(host, VIEW_LIVE, 8u, 0u) == FX_OK);
