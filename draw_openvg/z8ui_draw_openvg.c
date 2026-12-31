@@ -1158,6 +1158,20 @@ int z8ui_draw_openvg_begin_frame(z8ui_vg_draw_unit_t *u,
     return (u->frame_error == 0u) ? 0 : -1;
 }
 
+/* The firmware destroys paints that are still set, and vgGetPaint() returns their dead
+ * handles. Such a paint cannot come back: set the default one. The frame is still good. */
+static void restore_paint(const z8ui_vg_ops_t *vg, uint32_t paint, uint32_t paint_mode)
+{
+    if (paint == 0u) {
+        return;
+    }
+    vg->vgSetPaint(paint, paint_mode);
+    if (vg->vgGetError && vg->vgGetError() != 0u) {
+        vg->vgSetPaint(0u, paint_mode);
+        (void)vg->vgGetError();
+    }
+}
+
 int z8ui_draw_openvg_end_frame(z8ui_vg_draw_unit_t *u)
 {
     if (!u || !u->frame_active || !u->vg) {
@@ -1165,11 +1179,12 @@ int z8ui_draw_openvg_end_frame(z8ui_vg_draw_unit_t *u)
     }
     const z8ui_vg_ops_t *vg = u->vg;
 
-    if (u->fill_paint_dirty && u->saved_fill_paint != 0u) {
-        vg->vgSetPaint(u->saved_fill_paint, Z8UI_VG_FILL_PATH);
+    record_vg_error(u);
+    if (u->fill_paint_dirty) {
+        restore_paint(vg, u->saved_fill_paint, Z8UI_VG_FILL_PATH);
     }
-    if (u->stroke_paint_dirty && u->saved_stroke_paint != 0u) {
-        vg->vgSetPaint(u->saved_stroke_paint, Z8UI_VG_STROKE_PATH);
+    if (u->stroke_paint_dirty) {
+        restore_paint(vg, u->saved_stroke_paint, Z8UI_VG_STROKE_PATH);
     }
     vg->vgSetfv(Z8UI_VG_STROKE_LINE_WIDTH, 1, &u->saved_stroke_width_f32);
     vg->vgSetfv(Z8UI_VG_STROKE_MITER_LIMIT, 1, &u->saved_stroke_miter_f32);

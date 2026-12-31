@@ -297,12 +297,39 @@ static void test_font_provider_and_lru_eviction(void)
            st.cache_evictions);
 }
 
+/* The firmware left paints set that it has already destroyed. */
+static void test_dead_caller_paints(void)
+{
+    mock_vg_state_t vg_st;
+    mock_vg_init(&vg_st);
+    mock_vg_bind(&vg_st);
+    z8ui_vg_ops_t ops;
+    mock_vg_fill_ops(&ops, 1);
+    uint8_t *pool = (uint8_t *)malloc(LV_MEM_SIZE);
+    z8ui_context_t *ctx = (z8ui_context_t *)malloc(sizeof(*ctx));
+    assert(pool && ctx);
+    assert(z8ui_init(ctx, pool, LV_MEM_SIZE, 640u, 480u, test_clock_ms) == 0);
+    lv_label_set_text(lv_label_create(lv_screen_active()), "Look");
+    for (int i = 0; i < 2; ++i) {
+        vg_st.fill_paint = vg_st.stroke_paint = MOCK_VG_MAX_HANDLES - 1u;
+        z8ui_invalidate_all(ctx);
+        assert(z8ui_paint(ctx, &ops, 0, 0, 640, 480, 480) == 0);
+        assert(vg_st.error == 0u && vg_st.fill_paint == 0u);
+    }
+    z8ui_release_vg(ctx, &ops);
+    z8ui_deinit(ctx);
+    free(ctx);
+    free(pool);
+    printf("[PASS] a dead caller paint does not fail the frame\n");
+}
+
 int main(void)
 {
     test_float_helpers();
     run_scene_suite(1); /* Hardware VG_SCISSOR_RECTS active */
     run_scene_suite(0); /* Fallback mode (vgSetiv/vgGetiv NULL) */
     test_font_provider_and_lru_eviction();
+    test_dead_caller_paints();
     printf("ALL Z8UI OPENVG HOST TESTS PASSED!\n");
     return 0;
 }
