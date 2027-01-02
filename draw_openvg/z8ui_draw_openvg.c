@@ -1158,17 +1158,29 @@ int z8ui_draw_openvg_begin_frame(z8ui_vg_draw_unit_t *u,
     return (u->frame_error == 0u) ? 0 : -1;
 }
 
+#define Z8UI_VG_BAD_HANDLE_ERROR 0x1000u
+
 /* The firmware destroys paints that are still set, and vgGetPaint() returns their dead
- * handles. Such a paint cannot come back: set the default one. The frame is still good. */
-static void restore_paint(const z8ui_vg_ops_t *vg, uint32_t paint, uint32_t paint_mode)
+ * handles. Only fall back to the default paint (0u) on VG_BAD_HANDLE_ERROR (0x1000);
+ * preserve any other OpenVG error in u->frame_error. Always restore 0u when the caller
+ * held the default paint so Z8UI's internal paint handle does not leak into the caller. */
+static void restore_paint(z8ui_vg_draw_unit_t *u, uint32_t paint, uint32_t paint_mode)
 {
-    if (paint == 0u) {
+    const z8ui_vg_ops_t *vg = u->vg;
+    vg->vgSetPaint(paint, paint_mode);
+    if (paint == 0u || !vg->vgGetError) {
         return;
     }
-    vg->vgSetPaint(paint, paint_mode);
-    if (vg->vgGetError && vg->vgGetError() != 0u) {
+    uint32_t err = vg->vgGetError();
+    if (err == Z8UI_VG_BAD_HANDLE_ERROR) {
         vg->vgSetPaint(0u, paint_mode);
-        (void)vg->vgGetError();
+        err = vg->vgGetError();
+    }
+    if (err != 0u) {
+        if (u->frame_error == 0u) {
+            u->frame_error = err;
+        }
+        ++u->stats.vg_errors;
     }
 }
 
@@ -1181,10 +1193,10 @@ int z8ui_draw_openvg_end_frame(z8ui_vg_draw_unit_t *u)
 
     record_vg_error(u);
     if (u->fill_paint_dirty) {
-        restore_paint(vg, u->saved_fill_paint, Z8UI_VG_FILL_PATH);
+        restore_paint(u, u->saved_fill_paint, Z8UI_VG_FILL_PATH);
     }
     if (u->stroke_paint_dirty) {
-        restore_paint(vg, u->saved_stroke_paint, Z8UI_VG_STROKE_PATH);
+        restore_paint(u, u->saved_stroke_paint, Z8UI_VG_STROKE_PATH);
     }
     vg->vgSetfv(Z8UI_VG_STROKE_LINE_WIDTH, 1, &u->saved_stroke_width_f32);
     vg->vgSetfv(Z8UI_VG_STROKE_MITER_LIMIT, 1, &u->saved_stroke_miter_f32);

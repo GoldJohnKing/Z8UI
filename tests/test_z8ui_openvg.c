@@ -297,6 +297,25 @@ static void test_font_provider_and_lru_eviction(void)
            st.cache_evictions);
 }
 
+static mock_vg_state_t *g_err_inject_vg = NULL;
+static uint32_t g_err_inject_target_paint = 0u;
+static uint32_t g_err_inject_code = 0u;
+static uint32_t g_err_inject_triggered = 0u;
+static uint32_t g_err_inject_fallback_calls = 0u;
+
+static void mock_vg_set_paint_inject_err(uint32_t paint, uint32_t paint_modes)
+{
+    if (g_err_inject_vg && g_err_inject_code != 0u && paint == g_err_inject_target_paint) {
+        ++g_err_inject_triggered;
+        g_err_inject_vg->error = g_err_inject_code;
+        return;
+    }
+    if (g_err_inject_triggered > 0u && paint == 0u) {
+        ++g_err_inject_fallback_calls;
+    }
+    mock_vg_set_paint(paint, paint_modes);
+}
+
 /* The firmware left paints set that it has already destroyed. */
 static void test_dead_caller_paints(void)
 {
@@ -316,11 +335,61 @@ static void test_dead_caller_paints(void)
         assert(z8ui_paint(ctx, &ops, 0, 0, 640, 480, 480) == 0);
         assert(vg_st.error == 0u && vg_st.fill_paint == 0u);
     }
+    /* Follow-up frame starting with default paint (0u) must restore 0u instead of
+     * leaving Z8UI's internal fill_paint bound. */
+    assert(vg_st.fill_paint == 0u);
+    z8ui_invalidate_all(ctx);
+    assert(z8ui_paint(ctx, &ops, 0, 0, 640, 480, 480) == 0);
+    assert(vg_st.error == 0u && vg_st.fill_paint == 0u);
+    z8ui_vg_stats_t st;
+    z8ui_draw_openvg_get_stats(ctx->draw_unit, &st);
+    assert(st.vg_errors == 0u);
+
     z8ui_release_vg(ctx, &ops);
     z8ui_deinit(ctx);
     free(ctx);
     free(pool);
-    printf("[PASS] a dead caller paint does not fail the frame\n");
+    printf("[PASS] a dead caller paint does not fail the frame and default paint (0u) restores cleanly\n");
+}
+
+/* Non-VG_BAD_HANDLE_ERROR during paint restore must NOT fall back or be swallowed. */
+static void test_restore_paint_preserves_other_vg_errors(void)
+{
+    mock_vg_state_t vg_st;
+    mock_vg_init(&vg_st);
+    mock_vg_bind(&vg_st);
+    z8ui_vg_ops_t ops;
+    mock_vg_fill_ops(&ops, 1);
+    ops.vgSetPaint = mock_vg_set_paint_inject_err;
+
+    uint8_t *pool = (uint8_t *)malloc(LV_MEM_SIZE);
+    z8ui_context_t *ctx = (z8ui_context_t *)malloc(sizeof(*ctx));
+    assert(pool && ctx);
+    assert(z8ui_init(ctx, pool, LV_MEM_SIZE, 640u, 480u, test_clock_ms) == 0);
+    lv_label_set_text(lv_label_create(lv_screen_active()), "Err");
+
+    g_err_inject_vg = &vg_st;
+    g_err_inject_target_paint = 1u;
+    g_err_inject_code = 0x1001u; /* VG_ILLEGAL_ARGUMENT_ERROR */
+    g_err_inject_triggered = 0u;
+    g_err_inject_fallback_calls = 0u;
+
+    z8ui_invalidate_all(ctx);
+    assert(z8ui_paint(ctx, &ops, 0, 0, 640, 480, 480) != 0);
+    assert(g_err_inject_triggered == 1u);
+    assert(g_err_inject_fallback_calls == 0u);
+    z8ui_vg_stats_t st;
+    z8ui_draw_openvg_get_stats(ctx->draw_unit, &st);
+    assert(st.vg_errors > 0u);
+
+    g_err_inject_vg = NULL;
+    g_err_inject_code = 0u;
+    ops.vgSetPaint = mock_vg_set_paint;
+    z8ui_release_vg(ctx, &ops);
+    z8ui_deinit(ctx);
+    free(ctx);
+    free(pool);
+    printf("[PASS] non-0x1000 paint restore error fails the frame without default-paint fallback\n");
 }
 
 int main(void)
@@ -330,6 +399,7 @@ int main(void)
     run_scene_suite(0); /* Fallback mode (vgSetiv/vgGetiv NULL) */
     test_font_provider_and_lru_eviction();
     test_dead_caller_paints();
+    test_restore_paint_preserves_other_vg_errors();
     printf("ALL Z8UI OPENVG HOST TESTS PASSED!\n");
     return 0;
 }
