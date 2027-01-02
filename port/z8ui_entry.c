@@ -25,16 +25,28 @@ static const ZpPlugin k_z8ui_host_plugin = {
     .compose = z8ui_host_plugin_compose,
 };
 
+static void host_apply_page_fonts(z8ui_overlay_host_t *host)
+{
+    z8ui_page_view_t *view = &host->controller.view;
+    if (host->has_menu_fonts) {
+        z8ui_page_view_set_big_font(view, &host->menu_fonts[0]);
+        z8ui_page_view_set_fonts(view, &host->menu_fonts[1], &host->menu_fonts[1],
+                                 &host->menu_fonts[2]);
+    } else {
+        z8ui_page_view_set_big_font(view, NULL);
+        z8ui_page_view_set_fonts(view, host->has_fonts ? &host->fonts[0] : NULL,
+                                 host->has_fonts ? &host->fonts[1] : NULL,
+                                 host->has_fonts ? &host->fonts[2] : NULL);
+    }
+}
+
 static FxResult host_on_update_provider(z8ui_overlay_host_t *host, z8ui_context_t *ui)
 {
     if (!host->ctrl_ready) {
         if (z8ui_page_view_init(&host->controller.view, ui) != 0) {
             return FX_IO;
         }
-        if (host->has_fonts) {
-            z8ui_page_view_set_fonts(&host->controller.view,
-                                     &host->fonts[0], &host->fonts[1], &host->fonts[2]);
-        }
+        host_apply_page_fonts(host);
         host->ctrl_ready = 1u;
     }
 
@@ -92,10 +104,7 @@ static FxResult host_on_update(void *user_data, z8ui_context_t *ui,
                                       host->controller.user_data) != 0) {
             return FX_IO;
         }
-        if (host->has_fonts) {
-            z8ui_page_view_set_fonts(&host->controller.view,
-                                     &host->fonts[0], &host->fonts[1], &host->fonts[2]);
-        }
+        host_apply_page_fonts(host);
         host->ctrl_ready = 1u;
         if (host->has_pending_focus) {
             uint8_t idx = (uint8_t)host->pending_focus;
@@ -524,7 +533,7 @@ FxResult z8ui_host_set_fonts(z8ui_overlay_host_t *host,
     if (!title_prov && !body_prov && !small_prov) {
         host->has_fonts = 0u;
         if (host->ctrl_ready) {
-            z8ui_page_view_set_fonts(&host->controller.view, NULL, NULL, NULL);
+            host_apply_page_fonts(host);
             host->backend.reset_vg_cache_pending = 1u;
         }
         __atomic_store_n(&host->owner_state, prev_owner, __ATOMIC_RELEASE);
@@ -544,8 +553,33 @@ FxResult z8ui_host_set_fonts(z8ui_overlay_host_t *host,
     }
     host->has_fonts = 1u;
     if (host->ctrl_ready) {
-        z8ui_page_view_set_fonts(&host->controller.view,
-                                 &host->fonts[0], &host->fonts[1], &host->fonts[2]);
+        host_apply_page_fonts(host);
+        host->backend.reset_vg_cache_pending = 1u;
+    }
+    __atomic_store_n(&host->owner_state, prev_owner, __ATOMIC_RELEASE);
+    return FX_OK;
+}
+
+FxResult z8ui_host_set_menu_fonts(z8ui_overlay_host_t *host,
+                                  const z8ui_font_provider_t *provs,
+                                  const int32_t *line_heights,
+                                  const int32_t *base_lines)
+{
+    if (!host || (provs && (!line_heights || !base_lines))) {
+        return FX_ARGUMENT;
+    }
+    uint8_t prev_owner = Z8UI_OWNER_IDLE;
+    if (!host_acquire_menu_busy(host, &prev_owner)) {
+        return FX_BUSY;
+    }
+    host->has_menu_fonts = provs ? 1u : 0u;
+    for (int i = 0; provs && i < 3; ++i) {
+        host->menu_provs[i] = provs[i];
+        z8ui_font_init_with_provider(&host->menu_fonts[i], &host->menu_provs[i],
+                                     line_heights[i], base_lines[i]);
+    }
+    if (host->ctrl_ready) {
+        host_apply_page_fonts(host);
         host->backend.reset_vg_cache_pending = 1u;
     }
     __atomic_store_n(&host->owner_state, prev_owner, __ATOMIC_RELEASE);
@@ -907,6 +941,7 @@ const z8ui_entry_table_t z8ui_entry_table = {
     .host_prepare_face_overlay = z8ui_host_prepare_face_overlay,
     .host_set_defer_open       = z8ui_host_set_defer_open,
     .host_is_defer_pending     = z8ui_host_is_defer_pending,
+    .host_set_menu_fonts       = z8ui_host_set_menu_fonts,
 };
 
 #endif /* Z8_UI_DIRECT_PAINT */

@@ -66,6 +66,9 @@ typedef struct {
     /* Tail fields preserved across z8ui_host_open() reset (never zeroed mid-transition). */
     z8ui_vg_detached_handles_t detached_vg;
     uint8_t                owner_state;
+    uint8_t                has_menu_fonts;
+    z8ui_font_provider_t   menu_provs[3];  /* number screen, rows and titles, help */
+    lv_font_t              menu_fonts[3];
 } z8ui_overlay_host_t;
 _Static_assert(offsetof(z8ui_overlay_host_t, native) == 0u, "z8ui_overlay_host_t.native must be at offset 0");
 
@@ -103,6 +106,14 @@ FxResult z8ui_host_input_page(z8ui_overlay_host_t *host, const z8ui_page_input_t
  * Returns FX_BUSY if a paint callback is currently in flight; caller must
  * retain host storage and retry later. */
 FxResult z8ui_host_close(z8ui_overlay_host_t *host);
+
+/* Fonts of the menu pages alone: number screen, rows and titles, help. Without them the
+ * pages use the three fonts of z8ui_host_set_fonts(), which face overlays always use.
+ * NULL clears them. */
+FxResult z8ui_host_set_menu_fonts(z8ui_overlay_host_t *host,
+                                  const z8ui_font_provider_t *provs,
+                                  const int32_t *line_heights,
+                                  const int32_t *base_lines);
 
 /* Configure optional external font providers (title / body / small) on the host.
  * Preserved across z8ui_host_open(); safe to call before open or on language change. */
@@ -174,8 +185,11 @@ _Static_assert(offsetof(z8ui_entry_table_t, zp_native_wait) == offsetof(Z8UiEntr
 _Static_assert(offsetof(z8ui_entry_table_t, host_set_fonts) == offsetof(Z8UiEntryTableAbi, host_set_fonts), "host_set_fonts ABI");
 _Static_assert(offsetof(z8ui_entry_table_t, host_paint_face_overlay) == offsetof(Z8UiEntryTableAbi, host_paint_face_overlay), "paint_face ABI");
 _Static_assert(offsetof(z8ui_entry_table_t, host_is_defer_pending) == offsetof(Z8UiEntryTableAbi, host_is_defer_pending), "defer_pending ABI");
+_Static_assert(offsetof(z8ui_entry_table_t, host_set_menu_fonts) == offsetof(Z8UiEntryTableAbi, host_set_menu_fonts), "menu_fonts ABI");
 _Static_assert(sizeof(ZpOutput) == sizeof(Z8UiAbiOutput), "ZpOutput ABI size");
 _Static_assert(sizeof(z8ui_font_provider_t) == sizeof(Z8UiAbiFontProvider), "font_provider ABI size");
+_Static_assert(offsetof(z8ui_page_row_t, label) == offsetof(Z8UiAbiPageRow, label), "page_row ABI label");
+_Static_assert(offsetof(z8ui_page_model_t, rows) == offsetof(Z8UiAbiPageModel, rows), "page_model ABI rows");
 _Static_assert(sizeof(z8ui_page_row_t) == sizeof(Z8UiAbiPageRow), "page_row ABI size");
 _Static_assert(sizeof(z8ui_page_model_t) == sizeof(Z8UiAbiPageModel), "page_model ABI size");
 _Static_assert(sizeof(z8ui_page_input_t) == sizeof(Z8UiAbiPageInput), "page_input ABI size");
