@@ -52,6 +52,8 @@
 #define Z8UI_VG_STROKE_PATH           (1u << 0)
 #define Z8UI_VG_FILL_PATH             (1u << 1)
 
+#define Z8UI_VG_BAD_HANDLE_ERROR      0x1000u
+
 /* Path segment commands (absolute). */
 #define Z8UI_VG_CLOSE_PATH            0x00u
 #define Z8UI_VG_MOVE_TO_ABS           0x02u

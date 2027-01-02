@@ -7,6 +7,13 @@
 
 static mock_vg_state_t *g_vg = NULL;
 
+static void mock_vg_set_error(uint32_t err)
+{
+    if (g_vg->error == 0u) {
+        g_vg->error = err;
+    }
+}
+
 static int coords_per_segment(uint8_t seg)
 {
     switch (seg & 0xFEu) {
@@ -78,7 +85,7 @@ uint32_t mock_vg_create_path_f32(uintptr_t raw_fn)
             return h;
         }
     }
-    g_vg->error = 0x1002u;
+    mock_vg_set_error(0x1002u);
     return 0u;
 }
 
@@ -88,7 +95,7 @@ void mock_vg_clear_path(uint32_t path, uint32_t caps)
     ++g_vg->total_vg_calls;
     if (path == 0u || path >= MOCK_VG_MAX_HANDLES || !g_vg->path_alive[path]) {
         ++g_vg->invalid_handle_errs;
-        g_vg->error = 0x1000u;
+        mock_vg_set_error(0x1000u);
         return;
     }
     g_vg->path_num_segs[path] = 0;
@@ -100,7 +107,7 @@ void mock_vg_destroy_path(uint32_t path)
     ++g_vg->total_vg_calls;
     if (path == 0u || path >= MOCK_VG_MAX_HANDLES || !g_vg->path_alive[path]) {
         ++g_vg->invalid_handle_errs;
-        g_vg->error = 0x1000u;
+        mock_vg_set_error(0x1000u);
         return;
     }
     g_vg->path_alive[path] = 0u;
@@ -113,7 +120,7 @@ void mock_vg_append_path_data(uint32_t path, int32_t num_segs,
     ++g_vg->total_vg_calls;
     if (path == 0u || path >= MOCK_VG_MAX_HANDLES || !g_vg->path_alive[path]) {
         ++g_vg->invalid_handle_errs;
-        g_vg->error = 0x1000u;
+        mock_vg_set_error(0x1000u);
         return;
     }
     const uint32_t *cf = (const uint32_t *)coords;
@@ -137,7 +144,7 @@ void mock_vg_draw_path(uint32_t path, uint32_t paint_modes)
     ++g_vg->total_vg_calls;
     if (path == 0u || path >= MOCK_VG_MAX_HANDLES || !g_vg->path_alive[path]) {
         ++g_vg->invalid_handle_errs;
-        g_vg->error = 0x1000u;
+        mock_vg_set_error(0x1000u);
         return;
     }
     ++g_vg->total_draw_path;
@@ -176,7 +183,7 @@ uint32_t mock_vg_create_paint(void)
             return h;
         }
     }
-    g_vg->error = 0x1002u;
+    mock_vg_set_error(0x1002u);
     return 0u;
 }
 
@@ -185,7 +192,7 @@ void mock_vg_destroy_paint(uint32_t paint)
     ++g_vg->total_vg_calls;
     if (paint < 2u || paint >= MOCK_VG_MAX_HANDLES || !g_vg->paint_alive[paint]) {
         ++g_vg->invalid_handle_errs;
-        g_vg->error = 0x1000u;
+        mock_vg_set_error(0x1000u);
         return;
     }
     g_vg->paint_alive[paint] = 0u;
@@ -197,7 +204,7 @@ void mock_vg_set_paint(uint32_t paint, uint32_t paint_modes)
     ++g_vg->total_vg_calls;
     if (paint >= MOCK_VG_MAX_HANDLES || (paint != 0u && !g_vg->paint_alive[paint])) {
         ++g_vg->invalid_handle_errs;
-        g_vg->error = 0x1000u;
+        mock_vg_set_error(0x1000u);
         return;
     }
     if (paint_modes & Z8UI_VG_FILL_PATH) g_vg->fill_paint = paint;
@@ -216,7 +223,7 @@ void mock_vg_set_parameteri(uint32_t obj, uint32_t param, int32_t val)
     ++g_vg->total_vg_calls;
     if (obj == 0u || obj >= MOCK_VG_MAX_HANDLES || !g_vg->paint_alive[obj]) {
         ++g_vg->invalid_handle_errs;
-        g_vg->error = 0x1000u;
+        mock_vg_set_error(0x1000u);
         return;
     }
     if (param == Z8UI_VG_PAINT_TYPE) {
@@ -229,7 +236,7 @@ void mock_vg_set_parameterfv(uint32_t obj, uint32_t param, int32_t cnt, const vo
     ++g_vg->total_vg_calls;
     if (obj == 0u || obj >= MOCK_VG_MAX_HANDLES || !g_vg->paint_alive[obj]) {
         ++g_vg->invalid_handle_errs;
-        g_vg->error = 0x1000u;
+        mock_vg_set_error(0x1000u);
         return;
     }
     if (param == Z8UI_VG_PAINT_COLOR && cnt == 4) {
@@ -243,7 +250,7 @@ uint32_t mock_vg_create_image(uint32_t fmt, int32_t w, int32_t h, uint32_t quali
     (void)quality;
     ++g_vg->total_vg_calls;
     if (w <= 0 || h <= 0) {
-        g_vg->error = 0x1001u;
+        mock_vg_set_error(0x1001u);
         return 0u;
     }
     for (uint32_t hnd = 1u; hnd < MOCK_VG_MAX_HANDLES; ++hnd) {
@@ -257,7 +264,7 @@ uint32_t mock_vg_create_image(uint32_t fmt, int32_t w, int32_t h, uint32_t quali
             return hnd;
         }
     }
-    g_vg->error = 0x1002u;
+    mock_vg_set_error(0x1002u);
     return 0u;
 }
 
@@ -266,7 +273,7 @@ void mock_vg_destroy_image(uint32_t img)
     ++g_vg->total_vg_calls;
     if (img == 0u || img >= MOCK_VG_MAX_HANDLES || !g_vg->image_alive[img]) {
         ++g_vg->invalid_handle_errs;
-        g_vg->error = 0x1000u;
+        mock_vg_set_error(0x1000u);
         return;
     }
     g_vg->image_alive[img] = 0u;
@@ -282,12 +289,12 @@ void mock_vg_image_sub_data(uint32_t img, const void *data, int32_t stride,
     ++g_vg->total_vg_calls;
     if (img == 0u || img >= MOCK_VG_MAX_HANDLES || !g_vg->image_alive[img]) {
         ++g_vg->invalid_handle_errs;
-        g_vg->error = 0x1000u;
+        mock_vg_set_error(0x1000u);
         return;
     }
     if (x < 0 || y < 0 || w <= 0 || h <= 0 ||
         x + w > g_vg->image_w[img] || y + h > g_vg->image_h[img]) {
-        g_vg->error = 0x1001u;
+        mock_vg_set_error(0x1001u);
         return;
     }
     ++g_vg->image_uploads[img];
@@ -299,7 +306,7 @@ void mock_vg_draw_image(uint32_t img)
     ++g_vg->total_vg_calls;
     if (img == 0u || img >= MOCK_VG_MAX_HANDLES || !g_vg->image_alive[img]) {
         ++g_vg->invalid_handle_errs;
-        g_vg->error = 0x1000u;
+        mock_vg_set_error(0x1000u);
         return;
     }
     ++g_vg->total_draw_image;

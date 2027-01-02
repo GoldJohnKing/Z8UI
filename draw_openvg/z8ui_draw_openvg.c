@@ -125,18 +125,22 @@ static void draw_logical_img_quad(z8ui_vg_draw_unit_t *u,
     record_vg_error(u);
 }
 
-static void record_vg_error(z8ui_vg_draw_unit_t *u)
+static void record_vg_error_code(z8ui_vg_draw_unit_t *u, uint32_t err)
 {
-    if (!u || !u->vg || !u->vg->vgGetError) {
-        return;
-    }
-    uint32_t err = u->vg->vgGetError();
     if (err != 0u) {
         if (u->frame_error == 0u) {
             u->frame_error = err;
         }
         ++u->stats.vg_errors;
     }
+}
+
+static void record_vg_error(z8ui_vg_draw_unit_t *u)
+{
+    if (!u || !u->vg || !u->vg->vgGetError) {
+        return;
+    }
+    record_vg_error_code(u, u->vg->vgGetError());
 }
 
 static int ensure_vg_handles(z8ui_vg_draw_unit_t *u)
@@ -1158,30 +1162,28 @@ int z8ui_draw_openvg_begin_frame(z8ui_vg_draw_unit_t *u,
     return (u->frame_error == 0u) ? 0 : -1;
 }
 
-#define Z8UI_VG_BAD_HANDLE_ERROR 0x1000u
-
 /* The firmware destroys paints that are still set, and vgGetPaint() returns their dead
  * handles. Only fall back to the default paint (0u) on VG_BAD_HANDLE_ERROR (0x1000);
- * preserve any other OpenVG error in u->frame_error. Always restore 0u when the caller
- * held the default paint so Z8UI's internal paint handle does not leak into the caller. */
-static void restore_paint(z8ui_vg_draw_unit_t *u, uint32_t paint, uint32_t paint_mode)
+ * preserve any other OpenVG error in u->frame_error. When drain_fallback_err is zero,
+ * any error from fallback vgSetPaint(0u) stays in the sticky VG error register and is
+ * captured by the trailing record_vg_error(u) in end_frame(). */
+static void restore_nonzero_paint(z8ui_vg_draw_unit_t *u, uint32_t paint,
+                                  uint32_t paint_mode, int drain_fallback_err)
 {
     const z8ui_vg_ops_t *vg = u->vg;
     vg->vgSetPaint(paint, paint_mode);
-    if (paint == 0u || !vg->vgGetError) {
+    if (!vg->vgGetError) {
         return;
     }
     uint32_t err = vg->vgGetError();
     if (err == Z8UI_VG_BAD_HANDLE_ERROR) {
         vg->vgSetPaint(0u, paint_mode);
+        if (!drain_fallback_err) {
+            return;
+        }
         err = vg->vgGetError();
     }
-    if (err != 0u) {
-        if (u->frame_error == 0u) {
-            u->frame_error = err;
-        }
-        ++u->stats.vg_errors;
-    }
+    record_vg_error_code(u, err);
 }
 
 int z8ui_draw_openvg_end_frame(z8ui_vg_draw_unit_t *u)
@@ -1191,12 +1193,24 @@ int z8ui_draw_openvg_end_frame(z8ui_vg_draw_unit_t *u)
     }
     const z8ui_vg_ops_t *vg = u->vg;
 
-    record_vg_error(u);
-    if (u->fill_paint_dirty) {
-        restore_paint(u, u->saved_fill_paint, Z8UI_VG_FILL_PATH);
+    int fill_nonzero = u->fill_paint_dirty && u->saved_fill_paint != 0u;
+    int stroke_nonzero = u->stroke_paint_dirty && u->saved_stroke_paint != 0u;
+    if (fill_nonzero || stroke_nonzero) {
+        record_vg_error(u);
     }
-    if (u->stroke_paint_dirty) {
-        restore_paint(u, u->saved_stroke_paint, Z8UI_VG_STROKE_PATH);
+    if (fill_nonzero) {
+        restore_nonzero_paint(u, u->saved_fill_paint, Z8UI_VG_FILL_PATH, stroke_nonzero);
+    }
+    if (stroke_nonzero) {
+        restore_nonzero_paint(u, u->saved_stroke_paint, Z8UI_VG_STROKE_PATH, 0);
+    }
+    /* Restore caller's default paint (0u) after all non-zero checks so an error here
+     * cannot mask a subsequent dead-handle check under OpenVG sticky-error semantics. */
+    if (u->fill_paint_dirty && u->saved_fill_paint == 0u) {
+        vg->vgSetPaint(0u, Z8UI_VG_FILL_PATH);
+    }
+    if (u->stroke_paint_dirty && u->saved_stroke_paint == 0u) {
+        vg->vgSetPaint(0u, Z8UI_VG_STROKE_PATH);
     }
     vg->vgSetfv(Z8UI_VG_STROKE_LINE_WIDTH, 1, &u->saved_stroke_width_f32);
     vg->vgSetfv(Z8UI_VG_STROKE_MITER_LIMIT, 1, &u->saved_stroke_miter_f32);
